@@ -1,5 +1,5 @@
 #include <Arduino.h>
-#if defined(AVOLYN_HEADLESS_WIFI_TEST) && AVOLYN_HEADLESS_WIFI_TEST
+#if (defined(AVOLYN_HEADLESS_WIFI_TEST) && AVOLYN_HEADLESS_WIFI_TEST) || defined(AVOLYN_WAVESHARE_579)
 // Avolyn's temporary display-free USB -> Wi-Fi provisioning firmware.
 // Does not run stock TRMNL display, QA, setup portal, or image polling.
 #include <ArduinoJson.h>
@@ -18,9 +18,15 @@
 #include "avolyn_preset_lan.h"
 #include "avolyn_wifi_credentials.h"
 #include "avolyn_wifi_reconnect.h"
+#ifdef AVOLYN_WAVESHARE_579
+#include "avolyn_waveshare_579.h"
+#endif
 
 namespace {
   constexpr char FIRMWARE_VERSION[] = "0.2.8-dev";
+#ifdef AVOLYN_WAVESHARE_579
+  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.9-dev";
+#endif
   void yieldPresetIo() { delay(1); }
   avolyn::PosixPresetFiles presetFiles("/avolynfs/avolyn", yieldPresetIo);
   avolyn::PresetStore presetStore(presetFiles, avolyn::frameSha256);
@@ -73,6 +79,66 @@ namespace {
       if (locked) xSemaphoreGive(pairingMutex);
     }
   };
+#ifdef AVOLYN_WAVESHARE_579
+  avolyn::Waveshare579 panel;
+  // Frame snapshots and status share the existing mutex; SPI runs outside it.
+  bool displayConnected = false, displayRefreshing = false, displayAttempted = false, displayShown = false;
+  const char *displayError = "display_not_tested";
+  char displayedId[33] = {}, displayedDigest[65] = {};
+  uint32_t lastDisplayAttempt = 0;
+  void addDisplayStatus(JsonDocument &reply) {
+    reply["displaySupported"] = true;
+    reply["displayConnected"] = displayConnected;
+    reply["displayRefreshing"] = displayRefreshing;
+    reply["displayRefreshedFrameId"] = displayedId;
+    reply["displayError"] = displayError;
+  }
+  void displayWorker(void *) {
+    for (;;) {
+      std::unique_ptr<uint8_t[]> copy;
+      char id[33] = {}, digest[65] = {};
+      {
+        PairingGuard guard(100);
+        if (guard.locked) {
+          const uint32_t now = millis();
+          const bool changed = !displayShown || strcmp(displayedId, frames.acceptedId()) ||
+                               strcmp(displayedDigest, frames.acceptedDigest());
+          if (changed &&
+              (!displayAttempted || uint32_t(now - lastDisplayAttempt) >= avolyn::Waveshare579::MIN_REFRESH_MS)) {
+            displayAttempted = true;
+            lastDisplayAttempt = now;
+            copy.reset(new (std::nothrow) uint8_t[avolyn::FRAME_BYTES]);
+            if (copy) {
+              if (frames.activePixels())
+                memcpy(copy.get(), frames.activePixels(), avolyn::FRAME_BYTES);
+              else
+                avolyn::Waveshare579::startupPattern(copy.get());
+              memcpy(id, frames.acceptedId(), sizeof(id));
+              memcpy(digest, frames.acceptedDigest(), sizeof(digest));
+              displayRefreshing = true;
+            } else
+              displayError = "display_out_of_memory";
+          }
+        }
+      }
+      if (copy) {
+        const char *error = panel.refresh(copy.get());
+        xSemaphoreTake(pairingMutex, portMAX_DELAY);
+        displayRefreshing = false;
+        displayConnected = (error == nullptr);
+        displayError = error ? error : "";
+        if (!error) {
+          displayShown = true;
+          memcpy(displayedId, id, sizeof(id));
+          memcpy(displayedDigest, digest, sizeof(digest));
+        }
+        lastDisplayAttempt = millis();
+        xSemaphoreGive(pairingMutex);
+      }
+      delay(250);
+    }
+  }
+#endif
   char serialLine[SERIAL_LINE_MAX + 1] = {};
   size_t serialLength = 0;
   bool discardOversizedLine = false;
@@ -157,12 +223,21 @@ namespace {
     JsonDocument result;
     result["device"] = "Avolyn Slate";
     result["board"] = "xiao-esp32s3";
+#ifdef AVOLYN_WAVESHARE_579
+    result["display"] = "waveshare-579-bw";
+#else
     result["display"] = "headless-wifi-test";
+#endif
     result["pairingProtocol"] = avolyn::PROTOCOL;
     result["presetLanProtocol"] = avolyn::PRESET_LAN_PROTOCOL;
-    result["firmwareVersion"] = FIRMWARE_VERSION;
     result["status"] = connectionState();
+#ifdef AVOLYN_WAVESHARE_579
+    result["firmwareVersion"] = DISPLAY_FIRMWARE_VERSION;
+    addDisplayStatus(result);
+#else
+    result["firmwareVersion"] = FIRMWARE_VERSION;
     result["displayConnected"] = false;
+#endif
     result["usbRxBufferBytes"] = usbRxBufferBytes;
     result["usbReceiveReady"] = avolyn::usbFrameReceiveReady(usbRxBufferBytes);
     result["presetStorageReady"] = presetStore.ready();
@@ -376,8 +451,12 @@ namespace {
       esp_fill_random(iv, sizeof(iv));
       JsonDocument response;
       const String mac = WiFi.macAddress();
+      void (*decorateReply)(JsonDocument &) = nullptr;
+#ifdef AVOLYN_WAVESHARE_579
+      decorateReply = addDisplayStatus;
+#endif
       status = presetLan.process(envelope, pairedKeyId.c_str(), pairedSecret.c_str(), mac.c_str(), frames, presetStore,
-                                 millis(), iv, response);
+                                 millis(), iv, response, decorateReply);
       if (status == 200) serializeJson(response, body);
     }
     if (status != 200)
@@ -517,9 +596,12 @@ namespace {
     if (!strncmp(name, "FRAME_", 6) || !strncmp(name, "PRESET_", 7)) {
       PairingGuard guard;
       JsonDocument frameReply;
-      if (guard.locked)
+      if (guard.locked) {
         avolyn::handleFrameUsb(command, frames, millis(), frameReply, usbRxBufferBytes, &presetStore);
-      else {
+#ifdef AVOLYN_WAVESHARE_579
+        addDisplayStatus(frameReply);
+#endif
+      } else {
         frameReply["type"] = "FRAME_REPLY";
         frameReply["cmd"] = name;
         frameReply["requestId"] = command["requestId"];
@@ -689,6 +771,9 @@ namespace {
 
 void setup() {
   usbRxBufferBytes = avolyn::beginUsbSerial(Serial);
+#ifdef AVOLYN_WAVESHARE_579
+  panel.begin();
+#endif
   PresetVolume volume;
   if (avolyn::mountPresetVolume(volume) && presetFiles.prepare() && presetStore.initialize()) {
     const char *error = avolyn::restoreSavedPreset(presetStore, frames);
@@ -738,7 +823,13 @@ void setup() {
     // Immediate attempt at boot; retries are event-paced, even with only wall power.
     connectWifi(savedSsid, savedPassword, false, false);
   }
+#ifdef AVOLYN_WAVESHARE_579
+  if (!pairingMutex || xTaskCreate(displayWorker, "slate-epd", 4096, nullptr, 1, nullptr) != pdPASS)
+    displayError = "display_worker_start_failed";
+  if (Serial) Serial.println("AVOLYN_SLATE_DISPLAY_READY");
+#else
   if (Serial) Serial.println("AVOLYN_SLATE_HEADLESS_READY");
+#endif
 }
 
 void loop() {

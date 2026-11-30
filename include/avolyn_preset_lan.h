@@ -78,7 +78,8 @@ namespace avolyn {
     }
   // Returns HTTP status; errors before authentication contain no device data.
     int process(const JsonDocument &envelope, const char *keyId, const char *secret, const char *mac,
-                FrameReceiver &frames, PresetStore &store, uint32_t now, const uint8_t *responseIv, JsonDocument &out) {
+                FrameReceiver &frames, PresetStore &store, uint32_t now, const uint8_t *responseIv, JsonDocument &out,
+                void (*decorateReply)(JsonDocument &) = nullptr) {
       if (failed_ && uint32_t(now - lastFailed_) < 100) return 429;
       const char *context = frameText(envelope["contextId"], 32);
       const char *requestIv = frameText(envelope["iv"], 24);
@@ -125,6 +126,7 @@ namespace avolyn {
         reply["cmd"] = cmd;
         reply["requestId"] = frameText(command["requestId"], 32);
       }
+      if (decorateReply && !error) decorateReply(reply);
       reply["lanProtocol"] = PRESET_LAN_PROTOCOL;
       reply["macAddress"] = mac;
       if (measureJson(reply) > PRESET_LAN_PLAIN) return 503;
