@@ -25,7 +25,7 @@
 namespace {
   constexpr char FIRMWARE_VERSION[] = "0.2.8-dev";
 #ifdef AVOLYN_WAVESHARE_579
-  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.9-dev";
+  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.10-dev";
 #endif
   void yieldPresetIo() { delay(1); }
   avolyn::PosixPresetFiles presetFiles("/avolynfs/avolyn", yieldPresetIo);
@@ -84,6 +84,7 @@ namespace {
   // Frame snapshots and status share the existing mutex; SPI runs outside it.
   bool displayConnected = false, displayRefreshing = false, displayAttempted = false, displayShown = false;
   const char *displayError = "display_not_tested";
+  bool displayFaultLatched = false;
   char displayedId[33] = {}, displayedDigest[65] = {};
   uint32_t lastDisplayAttempt = 0;
   void addDisplayStatus(JsonDocument &reply) {
@@ -92,6 +93,30 @@ namespace {
     reply["displayRefreshing"] = displayRefreshing;
     reply["displayRefreshedFrameId"] = displayedId;
     reply["displayError"] = displayError;
+  }
+  void addDisplayDiagnostics(JsonDocument &reply, bool detailed) {
+    const auto trace = panel.diagnostics();
+    reply["displayFaultLatched"] = displayFaultLatched;
+    reply["displayAttempts"] = trace.attempts;
+    reply["displayStage"] = trace.count ? trace.events[trace.count - 1].stage : "waiting_for_worker";
+    reply["displayPowerRequested"] = trace.powerRequested;
+    reply["displayPowerLogic"] = trace.count ? trace.events[trace.count - 1].powerLevel : -1;
+    reply["displayBusyLogic"] = trace.count ? trace.events[trace.count - 1].busyLevel : -1;
+    reply["displayRefreshBusyObserved"] = trace.sawRefreshBusy;
+    reply["displayAttemptDurationMs"] = trace.durationMs;
+    reply["resetReason"] = static_cast<int>(esp_reset_reason());
+    reply["uptimeMs"] = millis();
+    if (!detailed) return;
+    JsonArray events = reply["displayTrace"].to<JsonArray>();
+    for (size_t i = 0; i < trace.count; ++i) {
+      const auto &event = trace.events[i];
+      JsonObject item = events.add<JsonObject>();
+      item["stage"] = event.stage;
+      item["atMs"] = event.atMs;
+      item["pwrRequested"] = event.powerRequested;
+      item["pwrLogic"] = event.powerLevel;
+      item["busyLogic"] = event.busyLevel;
+    }
   }
   void displayWorker(void *) {
     for (;;) {
@@ -103,7 +128,7 @@ namespace {
           const uint32_t now = millis();
           const bool changed = !displayShown || strcmp(displayedId, frames.acceptedId()) ||
                                strcmp(displayedDigest, frames.acceptedDigest());
-          if (changed &&
+          if (changed && !displayFaultLatched &&
               (!displayAttempted || uint32_t(now - lastDisplayAttempt) >= avolyn::Waveshare579::MIN_REFRESH_MS)) {
             displayAttempted = true;
             lastDisplayAttempt = now;
@@ -116,8 +141,10 @@ namespace {
               memcpy(id, frames.acceptedId(), sizeof(id));
               memcpy(digest, frames.acceptedDigest(), sizeof(digest));
               displayRefreshing = true;
-            } else
+            } else {
               displayError = "display_out_of_memory";
+              displayFaultLatched = true;
+            }
           }
         }
       }
@@ -127,6 +154,7 @@ namespace {
         displayRefreshing = false;
         displayConnected = (error == nullptr);
         displayError = error ? error : "";
+        displayFaultLatched = error != nullptr;
         if (!error) {
           displayShown = true;
           memcpy(displayedId, id, sizeof(id));
@@ -214,7 +242,7 @@ namespace {
   }
 
 // Responds to the exact legacy commands used by Electron v0.7.0.
-  void sendFirmwareStatus() {
+  void sendFirmwareStatus(bool detailed = false) {
     PairingGuard guard;
     if (!guard.locked) {
       sendError("Device storage is busy. Retry.");
@@ -234,7 +262,9 @@ namespace {
 #ifdef AVOLYN_WAVESHARE_579
     result["firmwareVersion"] = DISPLAY_FIRMWARE_VERSION;
     addDisplayStatus(result);
+    addDisplayDiagnostics(result, detailed);
 #else
+    (void)detailed;
     result["firmwareVersion"] = FIRMWARE_VERSION;
     result["displayConnected"] = false;
 #endif
@@ -365,7 +395,11 @@ namespace {
       JsonDocument status;
       status["product"] = "avolyn-slate";
       status["board"] = "xiao-esp32s3";
+#ifdef AVOLYN_WAVESHARE_579
+      status["firmwareVersion"] = DISPLAY_FIRMWARE_VERSION;
+#else
       status["firmwareVersion"] = FIRMWARE_VERSION;
+#endif
       status["macAddress"] = WiFi.macAddress();
       status["wifiConnected"] = (WiFi.status() == WL_CONNECTED);
       status["wifiJoinTimeKnown"] = hasJoinDuration;
@@ -571,6 +605,12 @@ namespace {
       Serial.println("PONG");
       return;
     }
+#ifdef AVOLYN_WAVESHARE_579
+    if (strcmp(line, "GET_DISPLAY_DIAGNOSTICS") == 0) {
+      sendFirmwareStatus(true);
+      return;
+    }
+#endif
     if (strcmp(line, "GET_STATUS") == 0) {
       sendFirmwareStatus();
       return;
@@ -772,7 +812,10 @@ namespace {
 void setup() {
   usbRxBufferBytes = avolyn::beginUsbSerial(Serial);
 #ifdef AVOLYN_WAVESHARE_579
-  panel.begin();
+  if (!panel.begin()) {
+    displayError = "display_gpio_init_or_disable_failed";
+    displayFaultLatched = true;
+  }
 #endif
   PresetVolume volume;
   if (avolyn::mountPresetVolume(volume) && presetFiles.prepare() && presetStore.initialize()) {
@@ -824,8 +867,11 @@ void setup() {
     connectWifi(savedSsid, savedPassword, false, false);
   }
 #ifdef AVOLYN_WAVESHARE_579
-  if (!pairingMutex || xTaskCreate(displayWorker, "slate-epd", 4096, nullptr, 1, nullptr) != pdPASS)
+  if (!displayFaultLatched &&
+      (!pairingMutex || xTaskCreate(displayWorker, "slate-epd", 4096, nullptr, 1, nullptr) != pdPASS)) {
     displayError = "display_worker_start_failed";
+    displayFaultLatched = true;
+  }
   if (Serial) Serial.println("AVOLYN_SLATE_DISPLAY_READY");
 #else
   if (Serial) Serial.println("AVOLYN_SLATE_HEADLESS_READY");

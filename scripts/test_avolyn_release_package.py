@@ -105,6 +105,28 @@ class AvolynPackageTests(unittest.TestCase):
                 build_package(self.build, self.source, "0.2.0-dev", self.output, self.boot, profile)
             self.assertFalse(self.output.exists())
 
+    def test_physical_candidate_binds_version_panel_and_profile(self):
+        profile = Path(__file__).resolve().parents[1] / "avolyn-waveshare-release-profile.json"
+        self.source.write_text('constexpr char FIRMWARE_VERSION[] = "0.2.0-dev";\\n'
+                               'constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.9-dev";')
+        app = bytearray((self.build / "firmware.bin").read_bytes())
+        app[256:256+len(b"0.2.9-dev\0waveshare-579-bw\0")] = b"0.2.9-dev\0waveshare-579-bw\0"
+        (self.build / "firmware.bin").write_bytes(app)
+        report = candidate(self.build, self.source, profile, self.boot, self.root / "physical",
+                           environment="avolyn_slate_579")
+        self.assertEqual(report["environment"], "avolyn_slate_579")
+        self.assertEqual(report["version"], "0.2.9-dev")
+        self.assertTrue(report["compatibility"]["displayRefresh"])
+        package = json.loads((self.root / "physical" / report["package"]["file"]).read_text())
+        self.assertEqual((package["panel"]["id"], package["panel"]["width"], package["panel"]["height"]),
+                         ("waveshare-579-bw", 792, 272))
+        with self.assertRaisesRegex(ValueError, "target"):
+            candidate(self.build, self.source, profile, self.boot, self.root / "wrong")
+        app[256:256+len(b"0.2.9-dev\0waveshare-579-bw\0")] = bytes(len(b"0.2.9-dev\0waveshare-579-bw\0"))
+        (self.build / "firmware.bin").write_bytes(app)
+        with self.assertRaisesRegex(ValueError, "compiled app"):
+            candidate(self.build, self.source, profile, self.boot, self.root / "stale", environment="avolyn_slate_579")
+
     def test_factory_without_ota_does_not_need_boot_data(self):
         self.partition(False)
         self.package()

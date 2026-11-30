@@ -24,8 +24,17 @@ def image_ok(data):
     return len(data) >= 24 and data[0] == 0xE9 and int.from_bytes(data[12:14], "little") == 9
 
 
-def firmware_source_version(source):
-    match = re.search(r'FIRMWARE_VERSION\[\]\s*=\s*"([^"]+)"', source.read_text(encoding="utf-8"))
+ENVIRONMENTS = {
+    "avolyn_headless": ("FIRMWARE_VERSION", False),
+    "avolyn_slate_579": ("DISPLAY_FIRMWARE_VERSION", True),
+}
+
+
+def firmware_source_version(source, environment="avolyn_headless"):
+    if environment not in ENVIRONMENTS:
+        raise ValueError("Unsupported Avolyn firmware environment.")
+    symbol, _ = ENVIRONMENTS[environment]
+    match = re.search(r'\b' + symbol + r'\[\]\s*=\s*"([^"]+)"', source.read_text(encoding="utf-8"))
     if not match:
         raise ValueError("Missing Avolyn firmware version in avolyn_headless.cpp.")
     return match.group(1)
@@ -67,10 +76,10 @@ def parse_partitions(data):
     return entries
 
 
-def build_package(build, source, version, output, boot_app0, profile=None):
+def build_package(build, source, version, output, boot_app0, profile=None, environment="avolyn_headless"):
     if not VERSION.fullmatch(version) or len(version) > 64:
         raise ValueError("Invalid semantic firmware version.")
-    actual = firmware_source_version(source)
+    actual = firmware_source_version(source, environment)
     if version != actual:
         raise ValueError(f"Requested version {version} differs from compiled source version {actual}.")
 
@@ -89,6 +98,11 @@ def build_package(build, source, version, output, boot_app0, profile=None):
     if version.encode("utf-8") + b"\0" not in app:
         raise ValueError("The compiled app does not contain the declared firmware version. Rebuild before packaging.")
     compatibility = compatibility_profile(profile) if profile else None
+    physical = ENVIRONMENTS[environment][1]
+    if (compatibility and compatibility["displayRefresh"] != physical) or (physical and not compatibility):
+        raise ValueError("Release profile does not match the selected display environment.")
+    if physical and b"waveshare-579-bw\0" not in app:
+        raise ValueError("Compiled app lacks the physical Waveshare profile marker.")
     entries = parse_partitions(partition)
     app_part = next((p for p in entries if p[0] == 0 and p[1] in (0, 0x10)), None)
     if not app_part or app_part[2] != 0x10000 or len(app) > app_part[3]:
@@ -116,6 +130,9 @@ def build_package(build, source, version, output, boot_app0, profile=None):
 
     panel = {"id": "headless-wifi-test", "name": "Headless Wi-Fi and Secure Pairing Test", "width": 0, "height": 0}
     notes = "Headless development firmware only. Requires physical XIAO ESP32-S3. Factory installation can erase Wi-Fi and pairing state."
+    if physical:
+        panel = {"id": "waveshare-579-bw", "name": "Waveshare 5.79-inch black/white", "width": 792, "height": 272}
+        notes = "Physical display development candidate; hardware verification pending. Factory installation can erase Wi-Fi and pairing state."
     package = {"schemaVersion": 1, "product": "avolyn-slate", "board": "xiao-esp32s3",
                "chip": "ESP32-S3", "version": version, "layout": "factory-s3-v1",
                "panel": panel, "notes": notes, "parts": parts}
@@ -144,12 +161,13 @@ def main():
     parser.add_argument("--build", required=True, type=Path)
     parser.add_argument("--source", default="src/avolyn_headless.cpp", type=Path)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--environment", choices=ENVIRONMENTS, default="avolyn_headless")
     parser.add_argument("--boot-app0", type=Path)
     parser.add_argument("--compatibility", type=Path, default=Path(__file__).resolve().parents[1] / "avolyn-release-profile.json")
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
     try:
-        release = build_package(args.build, args.source, args.version, args.output, args.boot_app0, args.compatibility)
+        release = build_package(args.build, args.source, args.version, args.output, args.boot_app0, args.compatibility, args.environment)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     print(json.dumps({key: release[key] for key in ("version", "bytes", "sha256", "packageUrl")}, indent=2))
