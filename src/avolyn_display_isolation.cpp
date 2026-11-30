@@ -125,8 +125,8 @@ namespace {
                   busyEnd, sawHigh, sawLow, static_cast<unsigned long>(transitions),
                   firstLow == UINT32_MAX ? -1L : static_cast<long>(firstLow));
     report("power_disabled");
-    const bool ok = rstHighBefore == 1 && rstLow == 0 && rstHighAfter == 1 && busyEnd == 0 && pwrEnd == 1 &&
-                    level(PWR) == 0;
+    const bool ok =
+      rstHighBefore == 1 && rstLow == 0 && rstHighAfter == 1 && busyEnd == 0 && pwrEnd == 1 && level(PWR) == 0;
     Serial.println(ok ? "RESET reached idle (not proof of communication; inspect BUSY bias)"
                       : "FAIL reset/power/BUSY; no SPI or image refresh attempted");
     return ok;
