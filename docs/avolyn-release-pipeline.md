@@ -1,6 +1,6 @@
 # Avolyn firmware candidates and approval
 
-Firmware changes on a pull request or `main` automatically run **Avolyn firmware release candidate**. Relevant inputs include source, headers, libraries, board configuration, `platformio.ini`, the release profile, packaging scripts and release workflows. This builds the real `avolyn_headless` XIAO target, verifies its factory images and retains a downloadable artifact for 30 days. It does not install firmware or publish a release.
+Firmware changes on a pull request or `main` automatically run **Avolyn firmware release candidate**. Relevant inputs include source, headers, libraries, board configuration, `platformio.ini`, the release profile, packaging scripts and release workflows. This builds the real `avolyn_slate_579` XIAO target, verifies its factory images and retains a downloadable artifact for 30 days. It does not install firmware or publish a release.
 
 ## Download a candidate
 
@@ -10,18 +10,18 @@ Firmware changes on a pull request or `main` automatically run **Avolyn firmware
 4. Extract the ZIP. Installable firmware is `Avolyn-Slate-<version>.avolyn-firmware`. Keep the adjacent `.release.json`, `SHA256SUMS.txt` and `candidate-info.json` for verification. A raw `firmware.bin`, JSON manifest or ZIP is not the complete installation package.
 5. In the updated desktop app, review the package under **Your Slate** before approving installation. Choosing an alternate local package is a Developer control. A production app can include an approved package for offline setup.
 
-The candidate remains headless. Physical screen refresh is disabled. Radio testing requires the XIAO antenna and a suitable 2.4 GHz LAN; physical display testing requires the actual panel and its verified driver.
+The candidate enables full refresh for the physical 792 × 272 Waveshare panel. It requires desktop 0.7.1-dev.18 or newer; verify the panel on hardware before release. Radio testing requires the XIAO antenna and a suitable 2.4 GHz LAN; physical display testing requires the actual panel and its verified driver.
 
 ## Compatibility and provenance
 
-`avolyn-release-profile.json` declares the minimum desktop version, exact protocol IDs, three preset slots and disabled physical refresh. The candidate builder checks that the declared protocols/slot count match the firmware headers. It also rejects an application image that does not contain the source's declared `FIRMWARE_VERSION`, helping catch stale build output. Existing chip, image-address, partition, OTA-data, overlap and SHA-256 checks remain in force.
+`avolyn-waveshare-release-profile.json` declares the physical display candidate's minimum desktop version, exact protocol IDs, three slots and enabled physical refresh. The original headless profile remains available for development tests. The candidate builder checks that the declared protocols/slot count match the firmware headers. It also rejects an application image that does not contain the selected environment's declared version, helping catch stale build output. Existing chip, image-address, partition, OTA-data, overlap and SHA-256 checks remain in force.
 
 Both the package and release manifest carry the same compatibility declaration. `candidate-info.json` identifies the checked-out commit, repository, workflow run/attempt, artifact name, environment and package digest. Reruns keep earlier artifacts and use distinct names. Draft-release jobs consume the exact artifact ID returned by the successful build, including when only the publication job is retried. The artifact contains per-package and per-manifest checksums. These are integrity/provenance records, not a code-signing certificate or proof of hardware acceptance.
 
-Desktop `0.7.1-dev.4` adds a compatibility review before installation and blocks declared requirements it cannot support. The current firmware contract requires at least desktop `0.7.1-dev.3`. The desktop repository also provides an offline verifier:
+Desktop `0.7.1-dev.4` adds a compatibility review before installation and blocks declared requirements it cannot support. The physical firmware contract requires at least desktop `0.7.1-dev.18`. The desktop repository also provides an offline verifier:
 
 ```powershell
-npm.cmd run firmware:check-candidate -- "C:\Downloads\candidate\Avolyn-Slate-0.2.8-dev.avolyn-firmware"
+npm.cmd run firmware:check-candidate -- "C:\Downloads\candidate\Avolyn-Slate-0.2.9-dev.avolyn-firmware"
 ```
 
 This uses the actual desktop package parser, verifies the adjacent manifest and checks supported compatibility. After approval, `firmware:bundle` can include that verified package in a production desktop build. Bundling requires declared, supported compatibility. Existing local legacy packages remain importable in the app and are explicitly labeled as having undeclared app compatibility.

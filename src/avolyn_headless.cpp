@@ -365,7 +365,11 @@ namespace {
       JsonDocument status;
       status["product"] = "avolyn-slate";
       status["board"] = "xiao-esp32s3";
+#ifdef AVOLYN_WAVESHARE_579
+      status["firmwareVersion"] = DISPLAY_FIRMWARE_VERSION;
+#else
       status["firmwareVersion"] = FIRMWARE_VERSION;
+#endif
       status["macAddress"] = WiFi.macAddress();
       status["wifiConnected"] = (WiFi.status() == WL_CONNECTED);
       status["wifiJoinTimeKnown"] = hasJoinDuration;

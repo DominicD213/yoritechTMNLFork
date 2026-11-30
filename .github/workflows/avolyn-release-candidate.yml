@@ -12,6 +12,7 @@ on:
       - 'boards/**'
       - 'platformio.ini'
       - 'avolyn-release-profile.json'
+      - 'avolyn-waveshare-release-profile.json'
       - 'scripts/*avolyn*'
       - '.github/workflows/avolyn-*.yml'
       - '.github/workflows/build.yml'
@@ -24,6 +25,7 @@ on:
       - 'boards/**'
       - 'platformio.ini'
       - 'avolyn-release-profile.json'
+      - 'avolyn-waveshare-release-profile.json'
       - 'scripts/*avolyn*'
       - '.github/workflows/avolyn-*.yml'
       - '.github/workflows/build.yml'
@@ -89,8 +91,8 @@ jobs:
           key: avolyn-release-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
       - name: Install PlatformIO
         run: python -m pip install platformio==6.1.19
-      - name: Compile real XIAO ESP32-S3 headless firmware
-        run: pio run -e avolyn_headless -j 4
+      - name: Compile XIAO ESP32-S3 Waveshare 5.79 firmware
+        run: pio run -e avolyn_slate_579 -j 4
       - name: Build checked factory package and GitHub manifest
         id: package
         shell: bash
@@ -99,7 +101,9 @@ jobs:
           BOOT_DATA="$HOME/.platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
           test -f "$BOOT_DATA" || { echo "::error::Matching boot_app0.bin not found"; exit 1; }
           python scripts/build_avolyn_candidate.py \
-            --build .pio/build/avolyn_headless \
+            --build .pio/build/avolyn_slate_579 \
+            --environment avolyn_slate_579 \
+            --profile avolyn-waveshare-release-profile.json \
             --version "$AVOLYN_VERSION" \
             --boot-app0 "$BOOT_DATA" \
             --output-dir out
@@ -145,6 +149,6 @@ jobs:
           gh release create "$TAG" out/*.avolyn-firmware out/*.avolyn-firmware.release.json \
             --target "$GITHUB_SHA" \
             --title "Avolyn Slate firmware ${AVOLYN_VERSION} — candidate" \
-            --notes "Headless XIAO ESP32-S3 development candidate. Validate secure pairing, USB, Wi-Fi and flash recovery on hardware before publication. Factory flash can reset credentials." \
+            --notes "Physical Waveshare 5.79-inch XIAO ESP32-S3 candidate. Requires matching desktop build. Validate display, secure pairing, USB, Wi-Fi and flash recovery on hardware before publication. Factory flash can reset credentials." \
             --draft --prerelease
           echo "Draft release created. It is NOT visible to the public Avolyn updater until you deliberately publish a stable release." >> "$GITHUB_STEP_SUMMARY"
