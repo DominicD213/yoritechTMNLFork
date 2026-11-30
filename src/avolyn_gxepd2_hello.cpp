@@ -8,7 +8,9 @@ namespace {
   // XIAO D1, D7, D5, D4, D3, D8, D10.
   constexpr int PWR = 2, CS = 44, DC = 6, RST = 5, EPD_BUSY = 4, CLK = 7, DIN = 9;
   using Panel = GxEPD2_579_GDEY0579T93;
-  GxEPD2_BW<Panel, Panel::HEIGHT> display(Panel(CS, DC, RST, EPD_BUSY));
+  using Display = GxEPD2_BW<Panel, Panel::HEIGHT>;
+  Display checkedDisplay(Panel(CS, DC, RST, EPD_BUSY));
+  Display timedDisplay(Panel(CS, DC, RST, -1));
   bool attempted = false;
   bool busyObserved = false;
   char line[32] = {};
@@ -32,33 +34,44 @@ namespace {
     delay(1);
   }
 
-  void test() {
+  void test(bool force) {
     if (attempted) {
       Serial.println("Already attempted; no automatic repeat");
       return;
     }
     attempted = true;
+    Display &display = force ? timedDisplay : checkedDisplay;
+    if (force)
+      Serial.println("FORCE: BUSY feedback bypassed; using GxEPD2 fixed delays");
     Serial.println("PWR HIGH requested");
     digitalWrite(PWR, HIGH);
     delay(100);
     SPI.begin(CLK, -1, DIN, CS);
     display.epd2.selectSPI(SPI, SPISettings(2000000, MSBFIRST, SPI_MODE0));
-    display.epd2.setBusyCallback(observeBusy);
+    if (!force)
+      display.epd2.setBusyCallback(observeBusy);
     Serial.println("GxEPD2 init, 2 ms reset");
     display.init(115200, true, 2, false);
-    // Fail closed if the panel never reaches idle after hardware reset.
-    pinMode(EPD_BUSY, INPUT_PULLUP);
-    const uint32_t start = millis();
-    while (digitalRead(EPD_BUSY) == HIGH && uint32_t(millis() - start) < 5000)
-      delay(10);
-    if (digitalRead(EPD_BUSY) == HIGH) {
-      Serial.println("FAIL: BUSY still HIGH after reset; no image commands sent");
-      SPI.end();
-      disablePanel();
-      return;
+    if (!force) {
+      // Fail closed if the panel never reaches idle after hardware reset.
+      pinMode(EPD_BUSY, INPUT_PULLUP);
+      const uint32_t start = millis();
+      while (digitalRead(EPD_BUSY) == HIGH && uint32_t(millis() - start) < 5000)
+        delay(10);
+      if (digitalRead(EPD_BUSY) == HIGH) {
+        Serial.println("FAIL: BUSY still HIGH after reset; no image commands sent");
+        SPI.end();
+        disablePanel();
+        return;
+      }
+      pinMode(EPD_BUSY, INPUT);
+      Serial.println("BUSY idle; drawing Hello Avolyn!");
+    } else {
+      // The physical BUSY pin is input-only and is not used to gate SPI.
+      pinMode(EPD_BUSY, INPUT);
+      delay(200);
+      Serial.printf("FORCE: BUSY=%d; sending Hello Avolyn! regardless\n", digitalRead(EPD_BUSY));
     }
-    pinMode(EPD_BUSY, INPUT);
-    Serial.println("BUSY idle; drawing Hello Avolyn!");
     display.setRotation(0);
     display.setFullWindow();
     display.firstPage();
@@ -70,11 +83,18 @@ namespace {
       display.setCursor(140, 100);
       display.print("Hello Avolyn!");
     } while (display.nextPage());
-    Serial.printf("GxEPD2 refresh returned; BUSY=%d observed=%d\n", digitalRead(EPD_BUSY), busyObserved);
-    if (digitalRead(EPD_BUSY) == LOW)
+    if (force) {
+      Serial.printf("FORCE: timed refresh returned; BUSY=%d; pixels unverified\n", digitalRead(EPD_BUSY));
+      delay(2000);
       display.hibernate();
-    else
-      Serial.println("BUSY HIGH; skipping hibernate");
+      delay(500);
+    } else {
+      Serial.printf("GxEPD2 refresh returned; BUSY=%d observed=%d\n", digitalRead(EPD_BUSY), busyObserved);
+      if (digitalRead(EPD_BUSY) == LOW)
+        display.hibernate();
+      else
+        Serial.println("BUSY HIGH; skipping hibernate");
+    }
     SPI.end();
     disablePanel();
     Serial.println("Inspect screen; Busy Timeout! in library output means failure");
@@ -82,10 +102,14 @@ namespace {
 
   void command(const char *cmd) {
     if (strcmp(cmd, "HELLO") == 0) {
-      test();
+      test(false);
       return;
     }
-    Serial.println("AVOLYN GxEPD2 5.79 bench test; send HELLO once after electrical checks");
+    if (strcmp(cmd, "FORCE") == 0) {
+      test(true);
+      return;
+    }
+    Serial.println("AVOLYN GxEPD2 5.79 bench test; HELLO or FORCE once after electrical checks");
   }
 } // namespace
 
@@ -98,7 +122,7 @@ void setup() {
   pinMode(RST, OUTPUT);
   pinMode(EPD_BUSY, INPUT);
   disablePanel();
-  Serial.println("AVOLYN_GXEPD2_HELLO_READY; manual HELLO only");
+  Serial.println("AVOLYN_GXEPD2_HELLO_READY; manual HELLO or FORCE");
 }
 
 void loop() {
