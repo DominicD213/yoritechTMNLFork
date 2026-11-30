@@ -1,0 +1,21 @@
+# Independent GxEPD2 hello-world test
+
+This target uses GxEPD2 1.6.9 and its GDEY0579T93 792x272 B/W SSD1683 driver, a candidate match for Waveshare 5.79 B/W. Check panel marking if available; identical dimensions alone do not prove panel identity. Reference: https://github.com/ZinggJM/GxEPD2 and https://www.waveshare.com/wiki/5.79inch_e-Paper_Module_Manual.
+
+**Different wiring from normal Avolyn firmware!** Disconnect the display before flashing and before rewiring. Do not use the old firmware with this wiring. Given prior USB overcurrent, check harness/board for shorts and use suitable current-limited power for the assembled hardware, not the computer's port until fault cleared. Do not force PWR high or join regulator outputs.
+
+| Wire | Signal | XIAO | GPIO |
+|---|---|---|---|
+| Red | VCC | 3V3 | supply |
+| Black | GND | GND | ground |
+| Blue | DIN | D10 | 9 |
+| Yellow | CLK | D8 | 7 |
+| Orange | CS | D7 | 44 |
+| Green | DC | D5 | 6 |
+| White | RST | D4 | 5 |
+| Purple | BUSY | D3 | 4 |
+| Brown | PWR | D1 | 2 |
+
+Build: `pio run -e avolyn_579_gxepd2_hello`. With display disconnected, after electrical checks and release of desktop USB port, upload `pio run -e avolyn_579_gxepd2_hello -t upload`. Power off before rewiring. The target has no automatic power enable, Wi-Fi, presets or desktop protocol. Open serial at 115200 baud with newline, confirm `AVOLYN_GXEPD2_HELLO_READY` (send HELP if boot message was missed), and send `HELLO` once only when the wiring and power supply are verified safe. If BUSY remains high after the library's reset, the test aborts without sending image commands. If it goes idle, the library attempts to draw text and border. Library Busy Timeout! means failure even if the call returns. Visual change is the success criterion; no software readback confirms displayed pixels. No automatic retry. No erase or preset writes. Restore original wiring with power off before reinstalling normal Avolyn firmware.
+
+This target is a bench firmware, not a normal desktop update package. CI compilation does not validate hardware compatibility.
