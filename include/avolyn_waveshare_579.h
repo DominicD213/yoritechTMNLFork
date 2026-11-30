@@ -2,6 +2,7 @@
 #include <Arduino.h>
 #include <SPI.h>
 #include <cstring>
+#include <driver/gpio.h>
 #include <initializer_list>
 
 #include "avolyn_frame_receiver.h"
@@ -30,79 +31,133 @@ namespace avolyn {
     // XIAO D4, D2, D0, D3, D1, D8, D10.
     static constexpr int PWR = 5, BUSY = 3, RST = 1, DC = 4, CS = 2, CLK = 7, DIN = 9;
     static constexpr uint32_t MIN_REFRESH_MS = 180000;
-    void begin() {
+    struct TraceEvent {
+      const char *stage;
+      uint32_t atMs;
+      int powerLevel;
+      int busyLevel;
+      bool powerRequested;
+    };
+    struct Diagnostics {
+      static constexpr size_t CAPACITY = 24;
+      TraceEvent events[CAPACITY] = {};
+      size_t count = 0;
+      uint32_t attempts = 0;
+      uint32_t startMs = 0;
+      uint32_t durationMs = 0;
+      const char *error = "";
+      bool powerRequested = false;
+      bool sawRefreshBusy = false;
+    };
+    Diagnostics diagnostics() {
+      portENTER_CRITICAL(&traceLock);
+      Diagnostics copy = trace;
+      portEXIT_CRITICAL(&traceLock);
+      return copy;
+    }
+    bool begin() {
       pinMode(PWR, OUTPUT);
       digitalWrite(PWR, LOW);
+      // Enable input as well as output to sample the actual GPIO logic level.
+      const bool readbackReady = gpio_set_direction(static_cast<gpio_num_t>(PWR), GPIO_MODE_INPUT_OUTPUT) == ESP_OK;
       pinMode(BUSY, INPUT_PULLUP);
       for (int p : {RST, DC, CS, CLK, DIN}) {
         pinMode(p, OUTPUT);
         digitalWrite(p, LOW);
       }
+      mark("gpio_initialized", false);
+      return readbackReady && gpio_get_level(static_cast<gpio_num_t>(PWR)) == 0;
     }
     const char *refresh(const uint8_t *pixels) {
       if (!pixels) return "display_no_frame";
+      portENTER_CRITICAL(&traceLock);
+      const uint32_t attempts = trace.attempts + 1;
+      trace = Diagnostics{};
+      trace.attempts = attempts;
+      trace.startMs = millis();
+      portEXIT_CRITICAL(&traceLock);
+      mark("refresh_start", false);
       digitalWrite(PWR, HIGH);
+      mark("power_enable_requested", true);
       delay(100);
+      mark("power_enable_settled", true);
+      if (gpio_get_level(static_cast<gpio_num_t>(PWR)) != 1) return finish("display_power_enable_readback_low", false);
       SPI.begin(CLK, -1, DIN, -1);
       SPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE0));
+      mark("spi_started", true);
       digitalWrite(CS, HIGH);
       digitalWrite(RST, HIGH);
       delay(200);
       digitalWrite(RST, LOW);
+      mark("reset_asserted", true);
       delay(1);
       digitalWrite(RST, HIGH);
       delay(200);
+      mark("reset_released", true);
       const char *err = nullptr;
       if (!idle(5000)) err = "display_reset_busy_timeout";
+      if (!err) mark("reset_idle", true);
       if (!err) {
+        mark("soft_reset_command", true);
         cmd(0x12);
         delay(20);
         if (!idle(5000)) err = "display_init_busy_timeout";
+        if (!err) mark("soft_reset_idle", true);
       }
       if (!err) {
+        mark("master_config_start", true);
         reg(0x11, {0x01});
         reg(0x44, {0x00, 0x31});
         reg(0x45, {0x0f, 0x01, 0x00, 0x00});
         reg(0x4e, {0x00});
         reg(0x4f, {0x0f, 0x01});
         if (!idle(5000)) err = "display_master_busy_timeout";
+        if (!err) mark("master_config_idle", true);
       }
       if (!err) {
+        mark("slave_config_start", true);
         reg(0x91, {0x00});
         reg(0xc4, {0x31, 0x00});
         reg(0xc5, {0x0f, 0x01, 0x00, 0x00});
         reg(0xce, {0x31});
         reg(0xcf, {0x0f, 0x01});
         if (!idle(5000)) err = "display_slave_busy_timeout";
+        if (!err) mark("slave_config_idle", true);
       }
       if (!err) {
         // Vendor dual-IC mapping: both halves transfer 50 bytes, overlap at byte 49.
+        mark("master_frame_start", true);
         plane(0x24, pixels, 0);
         plane(0x26, nullptr, 0);
+        mark("slave_frame_start", true);
         plane(0xa4, pixels, 49);
         plane(0xa6, nullptr, 0);
+        mark("frame_transfer_complete", true);
         reg(0x22, {0xf7});
         cmd(0x20);
+        mark("refresh_command_sent", true);
         uint32_t start = millis();
         while (digitalRead(BUSY) == LOW && uint32_t(millis() - start) < 1000)
           delay(1);
         if (digitalRead(BUSY) == LOW)
           err = "display_no_busy_transition";
-        else if (!idle(20000))
-          err = "display_refresh_timeout";
+        else {
+          portENTER_CRITICAL(&traceLock);
+          trace.sawRefreshBusy = true;
+          portEXIT_CRITICAL(&traceLock);
+          mark("refresh_busy_high", true);
+          if (!idle(20000))
+            err = "display_refresh_timeout";
+          else
+            mark("refresh_busy_low", true);
+        }
       }
       if (!err) {
+        mark("sleep_command", true);
         reg(0x10, {0x03});
         delay(2000);
       }
-      SPI.endTransaction();
-      SPI.end();
-      for (int p : {RST, DC, CS, CLK, DIN}) {
-        pinMode(p, OUTPUT);
-        digitalWrite(p, LOW);
-      }
-      digitalWrite(PWR, LOW);
-      return err;
+      return finish(err, true);
     }
     static void startupPattern(uint8_t *pixels) {
       memset(pixels, 0xff, FRAME_BYTES);
@@ -114,6 +169,37 @@ namespace avolyn {
     }
 
   private:
+    portMUX_TYPE traceLock = portMUX_INITIALIZER_UNLOCKED;
+    Diagnostics trace;
+    void mark(const char *stage, bool requested) {
+      TraceEvent event{stage, millis(), gpio_get_level(static_cast<gpio_num_t>(PWR)), digitalRead(BUSY), requested};
+      portENTER_CRITICAL(&traceLock);
+      trace.powerRequested = requested;
+      if (trace.count < Diagnostics::CAPACITY) trace.events[trace.count++] = event;
+      portEXIT_CRITICAL(&traceLock);
+    }
+    const char *finish(const char *error, bool spiStarted) {
+      if (error) mark(error, true);
+      if (spiStarted) {
+        SPI.endTransaction();
+        SPI.end();
+      }
+      for (int p : {RST, DC, CS, CLK, DIN}) {
+        pinMode(p, OUTPUT);
+        digitalWrite(p, LOW);
+      }
+      digitalWrite(PWR, LOW);
+      mark("power_disable_requested", false);
+      if (gpio_get_level(static_cast<gpio_num_t>(PWR)) != 0) {
+        mark("display_power_disable_readback_high", false);
+        if (!error) error = "display_power_disable_readback_high";
+      }
+      portENTER_CRITICAL(&traceLock);
+      trace.error = error ? error : "";
+      trace.durationMs = uint32_t(millis() - trace.startMs);
+      portEXIT_CRITICAL(&traceLock);
+      return error;
+    }
     bool idle(uint32_t timeout) {
       uint32_t start = millis();
       while (digitalRead(BUSY) == HIGH) {
