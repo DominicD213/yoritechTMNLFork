@@ -6,9 +6,9 @@
 
 namespace {
   // XIAO D1, D7, D5, D4, D3, D8, D10.
-  constexpr int PWR = 2, CS = 44, DC = 6, RST = 5, BUSY = 4, CLK = 7, DIN = 9;
+  constexpr int PWR = 2, CS = 44, DC = 6, RST = 5, EPD_BUSY = 4, CLK = 7, DIN = 9;
   using Panel = GxEPD2_579_GDEY0579T93;
-  GxEPD2_BW<Panel, Panel::HEIGHT> display(Panel(CS, DC, RST, BUSY));
+  GxEPD2_BW<Panel, Panel::HEIGHT> display(Panel(CS, DC, RST, EPD_BUSY));
   bool attempted = false;
   bool busyObserved = false;
   char line[32] = {};
@@ -47,17 +47,17 @@ namespace {
     Serial.println("GxEPD2 init, 2 ms reset");
     display.init(115200, true, 2, false);
     // Fail closed if the panel never reaches idle after hardware reset.
-    pinMode(BUSY, INPUT_PULLUP);
+    pinMode(EPD_BUSY, INPUT_PULLUP);
     const uint32_t start = millis();
-    while (digitalRead(BUSY) == HIGH && uint32_t(millis() - start) < 5000)
+    while (digitalRead(EPD_BUSY) == HIGH && uint32_t(millis() - start) < 5000)
       delay(10);
-    if (digitalRead(BUSY) == HIGH) {
+    if (digitalRead(EPD_BUSY) == HIGH) {
       Serial.println("FAIL: BUSY still HIGH after reset; no image commands sent");
       SPI.end();
       disablePanel();
       return;
     }
-    pinMode(BUSY, INPUT);
+    pinMode(EPD_BUSY, INPUT);
     Serial.println("BUSY idle; drawing Hello Avolyn!");
     display.setRotation(0);
     display.setFullWindow();
@@ -70,8 +70,8 @@ namespace {
       display.setCursor(140, 100);
       display.print("Hello Avolyn!");
     } while (display.nextPage());
-    Serial.printf("GxEPD2 refresh returned; BUSY=%d observed=%d\n", digitalRead(BUSY), busyObserved);
-    if (digitalRead(BUSY) == LOW)
+    Serial.printf("GxEPD2 refresh returned; BUSY=%d observed=%d\n", digitalRead(EPD_BUSY), busyObserved);
+    if (digitalRead(EPD_BUSY) == LOW)
       display.hibernate();
     else
       Serial.println("BUSY HIGH; skipping hibernate");
@@ -96,7 +96,7 @@ void setup() {
   pinMode(CS, OUTPUT);
   pinMode(DC, OUTPUT);
   pinMode(RST, OUTPUT);
-  pinMode(BUSY, INPUT);
+  pinMode(EPD_BUSY, INPUT);
   disablePanel();
   Serial.println("AVOLYN_GXEPD2_HELLO_READY; manual HELLO only");
 }
