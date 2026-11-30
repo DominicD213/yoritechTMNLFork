@@ -82,50 +82,57 @@ namespace {
 #ifdef AVOLYN_WAVESHARE_579
   avolyn::Waveshare579 panel;
   // Frame snapshots and status share the existing mutex; SPI runs outside it.
-  bool displayConnected=false, displayRefreshing=false, displayAttempted=false, displayShown=false;
-  const char *displayError="display_not_tested";
-  char displayedId[33]={}, displayedDigest[65]={};
-  uint32_t lastDisplayAttempt=0;
+  bool displayConnected = false, displayRefreshing = false, displayAttempted = false, displayShown = false;
+  const char *displayError = "display_not_tested";
+  char displayedId[33] = {}, displayedDigest[65] = {};
+  uint32_t lastDisplayAttempt = 0;
   void addDisplayStatus(JsonDocument &reply) {
-    reply["displaySupported"]=true;
-    reply["displayConnected"]=displayConnected;
-    reply["displayRefreshing"]=displayRefreshing;
-    reply["displayRefreshedFrameId"]=displayedId;
-    reply["displayError"]=displayError;
+    reply["displaySupported"] = true;
+    reply["displayConnected"] = displayConnected;
+    reply["displayRefreshing"] = displayRefreshing;
+    reply["displayRefreshedFrameId"] = displayedId;
+    reply["displayError"] = displayError;
   }
   void displayWorker(void *) {
     for (;;) {
       std::unique_ptr<uint8_t[]> copy;
-      char id[33]={}, digest[65]={};
+      char id[33] = {}, digest[65] = {};
       {
         PairingGuard guard(100);
         if (guard.locked) {
-          const uint32_t now=millis();
-          const bool changed=!displayShown || strcmp(displayedId,frames.acceptedId()) ||
-                             strcmp(displayedDigest,frames.acceptedDigest());
-          if (changed && (!displayAttempted || uint32_t(now-lastDisplayAttempt)>=avolyn::Waveshare579::MIN_REFRESH_MS)) {
-            displayAttempted=true; lastDisplayAttempt=now;
-            copy.reset(new(std::nothrow) uint8_t[avolyn::FRAME_BYTES]);
+          const uint32_t now = millis();
+          const bool changed = !displayShown || strcmp(displayedId, frames.acceptedId()) ||
+                               strcmp(displayedDigest, frames.acceptedDigest());
+          if (changed &&
+              (!displayAttempted || uint32_t(now - lastDisplayAttempt) >= avolyn::Waveshare579::MIN_REFRESH_MS)) {
+            displayAttempted = true;
+            lastDisplayAttempt = now;
+            copy.reset(new (std::nothrow) uint8_t[avolyn::FRAME_BYTES]);
             if (copy) {
-              if (frames.activePixels()) memcpy(copy.get(),frames.activePixels(),avolyn::FRAME_BYTES);
-              else avolyn::Waveshare579::startupPattern(copy.get());
-              memcpy(id,frames.acceptedId(),sizeof(id));
-              memcpy(digest,frames.acceptedDigest(),sizeof(digest));
-              displayRefreshing=true;
-            } else displayError="display_out_of_memory";
+              if (frames.activePixels())
+                memcpy(copy.get(), frames.activePixels(), avolyn::FRAME_BYTES);
+              else
+                avolyn::Waveshare579::startupPattern(copy.get());
+              memcpy(id, frames.acceptedId(), sizeof(id));
+              memcpy(digest, frames.acceptedDigest(), sizeof(digest));
+              displayRefreshing = true;
+            } else
+              displayError = "display_out_of_memory";
           }
         }
       }
       if (copy) {
-        const char *error=panel.refresh(copy.get());
-        xSemaphoreTake(pairingMutex,portMAX_DELAY);
-        displayRefreshing=false; displayConnected=(error==nullptr);
-        displayError=error ? error : "";
+        const char *error = panel.refresh(copy.get());
+        xSemaphoreTake(pairingMutex, portMAX_DELAY);
+        displayRefreshing = false;
+        displayConnected = (error == nullptr);
+        displayError = error ? error : "";
         if (!error) {
-          displayShown=true;
-          memcpy(displayedId,id,sizeof(id)); memcpy(displayedDigest,digest,sizeof(digest));
+          displayShown = true;
+          memcpy(displayedId, id, sizeof(id));
+          memcpy(displayedDigest, digest, sizeof(digest));
         }
-        lastDisplayAttempt=millis();
+        lastDisplayAttempt = millis();
         xSemaphoreGive(pairingMutex);
       }
       delay(250);
@@ -444,12 +451,12 @@ namespace {
       esp_fill_random(iv, sizeof(iv));
       JsonDocument response;
       const String mac = WiFi.macAddress();
-      status = presetLan.process(envelope, pairedKeyId.c_str(), pairedSecret.c_str(), mac.c_str(), frames, presetStore,
-                                 millis(), iv, response
+      void (*decorateReply)(JsonDocument &) = nullptr;
 #ifdef AVOLYN_WAVESHARE_579
-                                  , addDisplayStatus
+      decorateReply = addDisplayStatus;
 #endif
-                                  );
+      status = presetLan.process(envelope, pairedKeyId.c_str(), pairedSecret.c_str(), mac.c_str(), frames, presetStore,
+                                 millis(), iv, response, decorateReply);
       if (status == 200) serializeJson(response, body);
     }
     if (status != 200)
@@ -817,8 +824,8 @@ void setup() {
     connectWifi(savedSsid, savedPassword, false, false);
   }
 #ifdef AVOLYN_WAVESHARE_579
-  if (!pairingMutex || xTaskCreate(displayWorker,"slate-epd",4096,nullptr,1,nullptr)!=pdPASS)
-    displayError="display_worker_start_failed";
+  if (!pairingMutex || xTaskCreate(displayWorker, "slate-epd", 4096, nullptr, 1, nullptr) != pdPASS)
+    displayError = "display_worker_start_failed";
   if (Serial) Serial.println("AVOLYN_SLATE_DISPLAY_READY");
 #else
   if (Serial) Serial.println("AVOLYN_SLATE_HEADLESS_READY");
