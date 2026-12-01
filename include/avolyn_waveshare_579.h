@@ -87,8 +87,7 @@ namespace avolyn {
       mark("initial_clear_start", true);
       driver.clearScreen(0xff);
       driver.setBusyCallback(nullptr);
-      if (clearWatch.timedOut || digitalRead(BUSY) != LOW)
-        return finish("display_initial_clear_timeout", true);
+      if (clearWatch.timedOut || digitalRead(BUSY) != LOW) return finish("display_initial_clear_timeout", true);
       if (!clearWatch.seen) return finish("display_initial_clear_no_busy_transition", true);
       mark("initial_clear_complete", true);
 
