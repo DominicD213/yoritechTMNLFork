@@ -60,7 +60,7 @@ def candidate(build, source, profile_file, boot, output_dir, version="", commit=
         "".join(f"{sha256(file.read_bytes())}  {file.name}\n" for file in [output, manifest]), encoding="utf-8")
     (output_dir / "READ-ME.txt").write_text(
         f"Avolyn Slate firmware {actual}\nRequires desktop {profile['minimumDesktopVersion']} or newer with the declared protocols.\n"
-        + ("Physical Waveshare display candidate: refresh enabled; hardware verification pending.\n" if profile["displayRefresh"] else "Headless development candidate: physical display refresh is disabled.\n")
+        + ("Physical Waveshare display candidate: refresh enabled; hardware verification pending.\nDisconnect the display before installation; verify the revised 0.2.11-dev wiring in docs/avolyn-waveshare-579.md before reconnecting. Do not roll back to the original-pin firmware with revised wiring connected.\n" if profile["displayRefresh"] else "Headless development candidate: physical display refresh is disabled.\n")
         +
         "Extract the artifact ZIP. Use the complete .avolyn-firmware file in the updated desktop app.\n"
         "The .release.json and SHA256SUMS.txt files describe and verify that package.\n"
