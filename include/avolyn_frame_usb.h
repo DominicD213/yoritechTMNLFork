@@ -141,6 +141,25 @@ namespace avolyn {
           std::memcpy(target.name, title.c_str(), title.size() + 1);
         }
       }
+      if (!error && !command["liveSlot"].isNull()) {
+        const auto live = command["liveSlot"];
+        if (target.slot || !command["expectedSlot"].isNull() || !live["slot"].is<unsigned>() ||
+            !presets || !presets->ready())
+          error = "invalid_live_slot";
+        else {
+          const unsigned n = live["slot"].as<unsigned>();
+          if (n < 1 || n > 3 || frames.activeSlot() != n || presets->selectedSlot() != n)
+            error = "preset_changed";
+          else {
+            const auto &actual = presets->slot(n);
+            if (!actual.occupied || !actual.valid || std::strcmp(actual.frameId, frameText(live["frameId"], 32)) ||
+                std::strcmp(actual.sha256, frameText(live["sha256"], 64)))
+              error = "preset_changed";
+            else
+              target.liveSlot = n;
+          }
+        }
+      }
       if (!error && !command["expectedSlot"].isNull()) {
         const auto expected = command["expectedSlot"];
         if (!target.slot || !presets || !expected["occupied"].is<bool>())
@@ -223,10 +242,12 @@ namespace avolyn {
       reply["presetStorageReady"] = presets && presets->ready();
     }
     reply["activePresetSlot"] = frames.activeSlot();
+    reply["liveFrameSupported"] = true;
+    reply["liveFrameActive"] = frames.live();
     reply["selectedPresetSlot"] = presets ? presets->selectedSlot() : 0;
     if (!error && (std::strcmp(name, "FRAME_COMMIT") == 0 || std::strcmp(name, "PRESET_SELECT") == 0 ||
                    std::strcmp(name, "FRAME_STATUS") == 0)) {
-      reply["persistent"] = frames.activeSlot() > 0;
+      reply["persistent"] = frames.activeSlot() > 0 && !frames.live();
       if (frames.activeSlot() && presets) reply["storedFrameId"] = presets->slot(frames.activeSlot()).frameId;
     }
     reply["displaySupported"] = false;
