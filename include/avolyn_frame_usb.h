@@ -143,8 +143,8 @@ namespace avolyn {
       }
       if (!error && !command["liveSlot"].isNull()) {
         const auto live = command["liveSlot"];
-        if (target.slot || !command["expectedSlot"].isNull() || !live["slot"].is<unsigned>() ||
-            !presets || !presets->ready())
+        if (target.slot || !command["expectedSlot"].isNull() || !live["slot"].is<unsigned>() || !presets ||
+            !presets->ready())
           error = "invalid_live_slot";
         else {
           const unsigned n = live["slot"].as<unsigned>();

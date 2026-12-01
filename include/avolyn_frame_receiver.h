@@ -58,8 +58,8 @@ namespace avolyn {
       if (std::strcmp(id, acceptedId_) == 0) return "already_committed";
       if (staging_) {
         if (std::strcmp(id, stagingId_) || std::strcmp(sha256, stagingDigest_) || target.slot != target_.slot ||
-            target.liveSlot != target_.liveSlot ||
-            std::strcmp(target.presetId, target_.presetId) || std::strcmp(target.name, target_.name))
+            target.liveSlot != target_.liveSlot || std::strcmp(target.presetId, target_.presetId) ||
+            std::strcmp(target.name, target_.name))
           return "busy";
         return nullptr; // A retry does not restart either deadline.
       }
