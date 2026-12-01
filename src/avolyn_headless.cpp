@@ -25,7 +25,7 @@
 namespace {
   constexpr char FIRMWARE_VERSION[] = "0.2.8-dev";
 #ifdef AVOLYN_WAVESHARE_579
-  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.13-dev";
+  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.14-dev";
 #endif
   void yieldPresetIo() { delay(1); }
   avolyn::PosixPresetFiles presetFiles("/avolynfs/avolyn", yieldPresetIo);
@@ -98,6 +98,7 @@ namespace {
     reply["minRefreshIntervalMs"] = static_cast<uint32_t>(avolyn::Waveshare579::MIN_REFRESH_MS);
     reply["displayLastRefreshMode"] = lastRefreshMode;
     reply["displayPartialRefreshCount"] = partialRefreshes;
+    reply["displayPartialRefreshLimit"] = static_cast<unsigned>(avolyn::MAX_PARTIAL_REFRESHES);
   }
   void addDisplayDiagnostics(JsonDocument &reply, bool detailed) {
     const auto trace = panel.diagnostics();
@@ -157,8 +158,10 @@ namespace {
         }
       }
       if (copy) {
-        const bool partial = previous && partialRefreshes < avolyn::Waveshare579::MAX_PARTIAL_REFRESHES;
-        const char *error = panel.refresh(copy.get(), partial ? previous.get() : nullptr);
+        const auto plan = avolyn::planRefresh(previous.get(), copy.get(), avolyn::FRAME_BYTES, partialRefreshes);
+        const bool unchanged = plan == avolyn::RefreshPlan::Unchanged;
+        const bool partial = plan == avolyn::RefreshPlan::Partial;
+        const char *error = unchanged ? nullptr : panel.refresh(copy.get(), partial ? previous.get() : nullptr);
         xSemaphoreTake(pairingMutex, portMAX_DELAY);
         displayRefreshing = false;
         displayConnected = (error == nullptr);
@@ -166,9 +169,11 @@ namespace {
         displayFaultLatched = error != nullptr;
         if (!error) {
           displayShown = true;
-          lastRefreshMode = partial ? "partial" : "full";
-          partialRefreshes = partial ? partialRefreshes + 1 : 0;
-          previous = std::move(copy);
+          if (!unchanged) {
+            lastRefreshMode = partial ? "partial" : "full";
+            partialRefreshes = partial ? partialRefreshes + 1 : 0;
+            previous = std::move(copy);
+          }
           memcpy(displayedId, id, sizeof(id));
           memcpy(displayedDigest, digest, sizeof(digest));
         }
