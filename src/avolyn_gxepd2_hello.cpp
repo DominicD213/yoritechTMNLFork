@@ -49,15 +49,13 @@ namespace {
     }
     attempted = true;
     Display &display = force ? timedDisplay : checkedDisplay;
-    if (force)
-      Serial.println("FORCE: BUSY feedback bypassed; using GxEPD2 fixed delays");
+    if (force) Serial.println("FORCE: BUSY feedback bypassed; using GxEPD2 fixed delays");
     Serial.println("PWR HIGH requested");
     digitalWrite(PWR, HIGH);
     delay(100);
     SPI.begin(CLK, -1, DIN, CS);
     display.epd2.selectSPI(SPI, SPISettings(2000000, MSBFIRST, SPI_MODE0));
-    if (!force)
-      display.epd2.setBusyCallback(observeBusy);
+    if (!force) display.epd2.setBusyCallback(observeBusy);
     Serial.println("GxEPD2 init, 2 ms reset");
     display.init(115200, true, 2, false);
     if (!force) {
