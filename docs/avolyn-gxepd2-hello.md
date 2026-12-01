@@ -21,3 +21,21 @@ Build: `pio run -e avolyn_579_gxepd2_hello`. With display disconnected, after el
 `FORCE` is a one-shot diagnostic only. It uses the same panel driver and wiring but constructs the library with BUSY=-1, bypasses the preflight check, and uses the library's fixed delays (100 ms power-on, 2200 ms full refresh, 300 ms power-off). It samples the physical BUSY input for information only, adds a 200 ms reset-settling delay, a 2 s post-refresh margin and 500 ms after hibernate, then disables power. Do not run if the overcurrent fault or wiring/power safety is unresolved. The display must visibly change to establish success; a returned call does not prove that the panel received or executed commands. Only one attempt (either command) is permitted per boot; there is no automatic retry. Do not use this bypass in production firmware.
 
 This target is a bench firmware, not a normal desktop update package. CI compilation does not validate hardware compatibility.
+
+## Original-pin comparison
+
+The separate target `avolyn_579_gxepd2_legacy_pins` uses the same driver and test commands with the original pin mapping. With the display disconnected, upload this target, then power off and reconnect using the table below. Never mix the two mappings.
+
+| Wire | Signal | XIAO | GPIO |
+|---|---|---|---|
+| Red | VCC | 3V3 | supply |
+| Black | GND | GND | ground |
+| Blue | DIN | D10 | 9 |
+| Yellow | CLK | D8 | 7 |
+| Orange | CS | D1 | 2 |
+| Green | DC | D3 | 4 |
+| White | RST | D0 | 1 |
+| Purple | BUSY | D2 | 3 |
+| Brown | PWR | D4 | 5 |
+
+GPIO3 is a strapping pin for JTAG selection (depending on eFuse configuration); test cold boots as well as a refresh. Prefer the already working revised mapping for production unless the legacy mapping is needed. The original-pin test draws **Original Pins OK**, not the previous Hello Avolyn image, to distinguish a new refresh from a retained e-paper image. Use HELLO, not FORCE, for this comparison. Repeat only after the panel's recommended refresh interval; use current-limited power and verify wiring. Normal firmware is unchanged.

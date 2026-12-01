@@ -5,8 +5,16 @@
 #include <cstring>
 
 namespace {
+#ifdef AVOLYN_GXEPD2_LEGACY_PINS
+  // Original XIAO D4, D1, D3, D0, D2, D8, D10.
+  // GPIO3 is a JTAG-selection strapping pin; validate cold boots.
+  constexpr int PWR = 5, CS = 2, DC = 4, RST = 1, EPD_BUSY = 3, CLK = 7, DIN = 9;
+  constexpr const char *IMAGE_TEXT = "Original Pins OK";
+#else
   // XIAO D1, D7, D5, D4, D3, D8, D10.
   constexpr int PWR = 2, CS = 44, DC = 6, RST = 5, EPD_BUSY = 4, CLK = 7, DIN = 9;
+  constexpr const char *IMAGE_TEXT = "Hello Avolyn!";
+#endif
   using Panel = GxEPD2_579_GDEY0579T93;
   using Display = GxEPD2_BW<Panel, Panel::HEIGHT>;
   Display checkedDisplay(Panel(CS, DC, RST, EPD_BUSY));
@@ -65,12 +73,12 @@ namespace {
         return;
       }
       pinMode(EPD_BUSY, INPUT);
-      Serial.println("BUSY idle; drawing Hello Avolyn!");
+      Serial.printf("BUSY idle; drawing %s\n", IMAGE_TEXT);
     } else {
       // The physical BUSY pin is input-only and is not used to gate SPI.
       pinMode(EPD_BUSY, INPUT);
       delay(200);
-      Serial.printf("FORCE: BUSY=%d; sending Hello Avolyn! regardless\n", digitalRead(EPD_BUSY));
+      Serial.printf("FORCE: BUSY=%d; sending %s regardless\n", digitalRead(EPD_BUSY), IMAGE_TEXT);
     }
     display.setRotation(0);
     display.setFullWindow();
@@ -81,7 +89,7 @@ namespace {
       display.setTextSize(5);
       display.setTextColor(GxEPD_BLACK);
       display.setCursor(140, 100);
-      display.print("Hello Avolyn!");
+      display.print(IMAGE_TEXT);
     } while (display.nextPage());
     if (force) {
       Serial.printf("FORCE: timed refresh returned; BUSY=%d; pixels unverified\n", digitalRead(EPD_BUSY));
@@ -123,6 +131,7 @@ void setup() {
   pinMode(EPD_BUSY, INPUT);
   disablePanel();
   Serial.println("AVOLYN_GXEPD2_HELLO_READY; manual HELLO or FORCE");
+  Serial.printf("PWR=%d CS=%d DC=%d RST=%d BUSY=%d CLK=%d DIN=%d\n", PWR, CS, DC, RST, EPD_BUSY, CLK, DIN);
 }
 
 void loop() {

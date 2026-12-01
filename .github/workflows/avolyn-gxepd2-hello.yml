@@ -15,6 +15,7 @@ jobs:
           python-version: '3.13'
       - run: pip install platformio==6.1.19
       - run: pio run -e avolyn_579_gxepd2_hello -j 4
+      - run: pio run -e avolyn_579_gxepd2_legacy_pins -j 4
       - uses: actions/upload-artifact@v7
         with:
           name: avolyn-579-gxepd2-hello
@@ -22,6 +23,16 @@ jobs:
             .pio/build/avolyn_579_gxepd2_hello/firmware.bin
             .pio/build/avolyn_579_gxepd2_hello/bootloader.bin
             .pio/build/avolyn_579_gxepd2_hello/partitions.bin
+          include-hidden-files: true
+          retention-days: 3
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: avolyn-579-gxepd2-legacy-pins
+          path: |
+            .pio/build/avolyn_579_gxepd2_legacy_pins/firmware.bin
+            .pio/build/avolyn_579_gxepd2_legacy_pins/bootloader.bin
+            .pio/build/avolyn_579_gxepd2_legacy_pins/partitions.bin
           include-hidden-files: true
           retention-days: 3
           if-no-files-found: error
