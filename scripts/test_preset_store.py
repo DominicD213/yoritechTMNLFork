@@ -9,6 +9,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 source = r'''
 #include "avolyn_frame_usb.h"
+#include "avolyn_refresh_policy.h"
 #include "avolyn_preset_files.h"
 #include <cassert>
 #include <fstream>
@@ -113,6 +114,13 @@ int main(int argc,char **argv) {
     }
     return 0;
   }
+  // No physical refresh for equal bytes, including at the cleaning threshold.
+  const uint8_t black[]={0,0}, white[]={255,255};
+  using avolyn::RefreshPlan;
+  assert(avolyn::planRefresh(nullptr,black,2,0)==RefreshPlan::Full);
+  assert(avolyn::planRefresh(black,black,2,20)==RefreshPlan::Unchanged);
+  assert(avolyn::planRefresh(black,white,2,19)==RefreshPlan::Partial);
+  assert(avolyn::planRefresh(black,white,2,20)==RefreshPlan::Full);
   assert(argc==2); const std::string root=argv[1], catalog=root+"/catalog-v1.bin", pending=root+"/catalog-v1.pending";
   Volume existing; existing.existing=true; assert(avolyn::mountPresetVolume(existing)); assert(!existing.formatCalls && !existing.erasedCalls);
   Volume blank; blank.blank=true; assert(avolyn::mountPresetVolume(blank)); assert(blank.formatCalls==1);

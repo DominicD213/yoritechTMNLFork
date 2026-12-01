@@ -7,6 +7,7 @@
 #include <initializer_list>
 
 #include "avolyn_frame_receiver.h"
+#include "avolyn_refresh_policy.h"
 
 // GxEPD2 1.6.9 panel driver; the standalone bench target validated this pin map
 // and reset timing. Bitmap data is MSB-first, 1=white, 0=black.
@@ -18,7 +19,7 @@ namespace avolyn {
     static_assert(FRAME_WIDTH == GxEPD2_579_GDEY0579T93::WIDTH && FRAME_HEIGHT == GxEPD2_579_GDEY0579T93::HEIGHT,
                   "Frame and physical panel dimensions must match");
     static constexpr uint32_t MIN_REFRESH_MS = 5000;
-    static constexpr unsigned MAX_PARTIAL_REFRESHES = 5;
+    static constexpr unsigned MAX_PARTIAL_REFRESHES = avolyn::MAX_PARTIAL_REFRESHES;
     struct TraceEvent {
       const char *stage;
       uint32_t atMs;
