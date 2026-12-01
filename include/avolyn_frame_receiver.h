@@ -119,9 +119,10 @@ namespace avolyn {
       live_ = target_.liveSlot != 0;
       clock_ = target_.clock;
       clockAt_ = stagedClockAt_;
-      if (activeSlot_) {
-        slotClocks_[activeSlot_ - 1] = clock_;
-        slotClockTimes_[activeSlot_ - 1] = clockAt_;
+      if (target_.slot) {
+        // Reselecting a saved bitmap must restore its own clock geometry.
+        slotClocks_[target_.slot - 1] = clock_;
+        slotClockTimes_[target_.slot - 1] = clockAt_;
       }
       std::memcpy(acceptedId_, stagingId_, sizeof(acceptedId_));
       std::memcpy(acceptedDigest_, stagingDigest_, sizeof(acceptedDigest_));

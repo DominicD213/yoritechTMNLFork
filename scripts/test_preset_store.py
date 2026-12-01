@@ -62,14 +62,20 @@ JsonDocument command(avolyn::FrameReceiver &f, avolyn::PresetStore &s, const cha
                      const std::string &id="") {
   JsonDocument q; q["cmd"]=cmd; if (!id.empty()) q["transferId"]=id; return send(f,s,q);
 }
+void setClock(JsonDocument &frame, int x) {
+  auto metadata=frame["clock"].to<JsonObject>();metadata["x"]=x;metadata["y"]=15;
+  metadata["scale"]=3;metadata["dateScale"]=2;metadata["format24"]=false;metadata["dark"]=true;
+  metadata["unixTime"]=1796187660u;metadata["offset"]=-300;metadata["changes"].to<JsonArray>();
+}
 std::string stage(avolyn::FrameReceiver &f, avolyn::PresetStore &s, unsigned slot,
-                  const std::vector<uint8_t> &pixels, const std::string &name) {
+                  const std::vector<uint8_t> &pixels, const std::string &name, int clockX=-1) {
   static unsigned transfer=1; const std::string id=hexId(++transfer);
   JsonDocument q; q["cmd"]="FRAME_BEGIN"; q["transferId"]=id;
   q["profile"]=avolyn::FRAME_PROFILE; q["pixelFormat"]=avolyn::FRAME_FORMAT;
   q["width"]=792; q["height"]=272; q["stride"]=99; q["bytes"]=avolyn::FRAME_BYTES;
   q["sha256"]=hash(pixels); q["slot"]=slot; q["presetId"]=hexId(slot);
   q["presetName"]=name; q["presetProtocol"]=avolyn::PRESET_PROTOCOL;
+  if (clockX>=0) setClock(q,clockX);
   assert(send(f,s,q)["ok"] == true);
   for (size_t offset=0; offset<pixels.size(); offset+=512) {
     const size_t count=pixels.size()-offset < 512 ? pixels.size()-offset : 512;
@@ -162,7 +168,7 @@ int main(int argc,char **argv) {
   assert(select(rebooted,boot,0,hash(images[0]))["ok"]==false);
   assert(select(rebooted,boot,4,hash(images[0]))["ok"]==false);
   assert(select(rebooted,boot,2,std::string(64,'0'))["error"]=="preset_changed");
-  const auto unchanged=stage(rebooted,boot,1,images[0],"Preset 1");
+  const auto unchanged=stage(rebooted,boot,1,images[0],"Preset 1",42);
   assert(command(rebooted,boot,"FRAME_COMMIT",unchanged)["persistent"]==true);
   assert(io.publications==afterSelect); // Content/name/identity deduplication avoids flash writes.
   // A live frame must not publish the catalog, and reboot restores its original pixels.
@@ -176,10 +182,7 @@ int main(int argc,char **argv) {
   live["liveSlot"]["frameId"]=hexId(999); live["liveSlot"]["sha256"]=hash(images[0]);
   assert(send(rebooted,boot,live)["error"]=="preset_changed");
   live["liveSlot"]["frameId"]=std::string(boot.slot(1).frameId);
-  auto metadata=live["clock"].to<JsonObject>();metadata["x"]=13;metadata["y"]=15;
-  metadata["scale"]=3;metadata["dateScale"]=2;metadata["format24"]=false;metadata["dark"]=true;
-  metadata["unixTime"]=1796187660u;metadata["offset"]=-300;metadata["changes"].to<JsonArray>();
-  metadata["x"]=790;assert(send(rebooted,boot,live)["error"]=="invalid_clock");metadata["x"]=13;
+  setClock(live,790);assert(send(rebooted,boot,live)["error"]=="invalid_clock");setClock(live,13);
   assert(send(rebooted,boot,live)["ok"]==true);
   assert(select(rebooted,boot,2,hash(images[1]))["error"]=="busy");
   for(size_t offset=0;offset<liveImage.size();offset+=512){
@@ -193,7 +196,7 @@ int main(int argc,char **argv) {
   const auto liveDone=command(rebooted,boot,"FRAME_COMMIT",liveId);
   assert(liveDone["ok"]==true && liveDone["persistent"]==false && liveDone["liveFrameActive"]==true);
   assert(rebooted.activeSlot()==1 && boot.selectedSlot()==1 && io.publications==afterSelect);
-  assert(rebooted.clock().scale==3);
+  assert(rebooted.clock().scale==3 && rebooted.clock().x==13);
   const uint32_t beforeRoll=rebooted.clockMinute(UINT32_MAX-20000);
   assert(rebooted.clockMinute(39999)==beforeRoll+1);
   assert(fileBytes(catalog)==savedBytes && !std::memcmp(rebooted.activePixels(),liveImage.data(),liveImage.size()));
@@ -201,6 +204,7 @@ int main(int argc,char **argv) {
   assert(!avolyn::restoreSavedPreset(boot,liveReboot) && !liveReboot.live());
   assert(!std::memcmp(liveReboot.activePixels(),images[0].data(),images[0].size()));
   assert(select(rebooted,boot,1,hash(images[0]))["ok"]==true && !rebooted.live());
+  assert(rebooted.clock().scale==3 && rebooted.clock().x==42);
   std::vector<uint8_t> replacement(avolyn::FRAME_BYTES,177);
   // Short write, failed sync, verification error and failed rename preserve every old slot and active RAM.
   for (const std::string fault : {"start","write","sync","verify","rename","read"}) {
