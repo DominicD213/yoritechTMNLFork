@@ -17,7 +17,8 @@ namespace avolyn {
     static constexpr int PWR = 2, BUSY = 4, RST = 5, DC = 6, CS = 44, CLK = 7, DIN = 9;
     static_assert(FRAME_WIDTH == GxEPD2_579_GDEY0579T93::WIDTH && FRAME_HEIGHT == GxEPD2_579_GDEY0579T93::HEIGHT,
                   "Frame and physical panel dimensions must match");
-    static constexpr uint32_t MIN_REFRESH_MS = 180000;
+    static constexpr uint32_t MIN_REFRESH_MS = 5000;
+    static constexpr unsigned MAX_PARTIAL_REFRESHES = 5;
     struct TraceEvent {
       const char *stage;
       uint32_t atMs;
@@ -35,6 +36,7 @@ namespace avolyn {
       const char *error = "";
       bool powerRequested = false;
       bool sawRefreshBusy = false;
+      bool partial = false;
     };
     Diagnostics diagnostics() {
       portENTER_CRITICAL(&traceLock);
@@ -55,13 +57,14 @@ namespace avolyn {
       mark("gpio_initialized", false);
       return readbackReady && gpio_get_level(static_cast<gpio_num_t>(PWR)) == 0;
     }
-    const char *refresh(const uint8_t *pixels) {
+    const char *refresh(const uint8_t *pixels, const uint8_t *previous = nullptr) {
       if (!pixels) return "display_no_frame";
       portENTER_CRITICAL(&traceLock);
       const uint32_t attempts = trace.attempts + 1;
       trace = Diagnostics{};
       trace.attempts = attempts;
       trace.startMs = millis();
+      trace.partial = previous != nullptr;
       portEXIT_CRITICAL(&traceLock);
       mark("refresh_start", false);
       digitalWrite(PWR, HIGH);
@@ -73,33 +76,41 @@ namespace avolyn {
       mark("spi_started", true);
       driver.selectSPI(SPI, SPISettings(2000000, MSBFIRST, SPI_MODE0));
       // Match the successful standalone test; keep library timing chatter off USB.
-      driver.init(0, true, 2, false);
+      // Restore both RAM planes after each power cycle; skip initial clear for partial.
+      driver.init(0, previous == nullptr, 2, false);
       mark("reset_released", true);
       pinMode(BUSY, INPUT_PULLUP);
       if (!idle(5000)) return finish("display_reset_busy_timeout", true);
       pinMode(BUSY, INPUT);
       mark("reset_idle", true);
 
-      // Match GxEPD2's initial full-screen clear, then send the actual frame.
-      // Check each refresh separately: the library returns even on BUSY timeout.
-      BusyWatch clearWatch;
-      driver.setBusyCallback(observeBusy, &clearWatch);
-      mark("initial_clear_start", true);
-      driver.clearScreen(0xff);
-      driver.setBusyCallback(nullptr);
-      if (clearWatch.timedOut || digitalRead(BUSY) != LOW) return finish("display_initial_clear_timeout", true);
-      if (!clearWatch.seen) return finish("display_initial_clear_no_busy_transition", true);
-      mark("initial_clear_complete", true);
-
-      mark("frame_transfer_start", true);
-      driver.writeImageForFullRefresh(pixels, 0, 0, FRAME_WIDTH, FRAME_HEIGHT, false, false, false);
+      if (previous) {
+        // Restore the last successfully displayed frame and the new image.
+        mark("partial_previous_transfer", true);
+        driver.writeImageToPrevious(previous, 0, 0, FRAME_WIDTH, FRAME_HEIGHT, false, false, false);
+        if (digitalRead(BUSY) != LOW) return finish("display_previous_transfer_busy", true);
+        mark("frame_transfer_start", true);
+        driver.writeImage(pixels, 0, 0, FRAME_WIDTH, FRAME_HEIGHT, false, false, false);
+      } else {
+        // Preserve the known-working full refresh path for boot and cleaning.
+        BusyWatch clearWatch;
+        driver.setBusyCallback(observeBusy, &clearWatch);
+        mark("initial_clear_start", true);
+        driver.clearScreen(0xff);
+        driver.setBusyCallback(nullptr);
+        if (clearWatch.timedOut || digitalRead(BUSY) != LOW) return finish("display_initial_clear_timeout", true);
+        if (!clearWatch.seen) return finish("display_initial_clear_no_busy_transition", true);
+        mark("initial_clear_complete", true);
+        mark("frame_transfer_start", true);
+        driver.writeImageForFullRefresh(pixels, 0, 0, FRAME_WIDTH, FRAME_HEIGHT, false, false, false);
+      }
       if (digitalRead(BUSY) != LOW) return finish("display_frame_transfer_busy", true);
       mark("frame_transfer_complete", true);
 
       BusyWatch refreshWatch;
       driver.setBusyCallback(observeBusy, &refreshWatch);
       mark("refresh_command_sent", true);
-      driver.refresh(false);
+      driver.refresh(previous != nullptr);
       driver.setBusyCallback(nullptr);
       if (refreshWatch.seen) {
         portENTER_CRITICAL(&traceLock);

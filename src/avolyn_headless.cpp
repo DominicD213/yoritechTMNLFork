@@ -25,7 +25,7 @@
 namespace {
   constexpr char FIRMWARE_VERSION[] = "0.2.8-dev";
 #ifdef AVOLYN_WAVESHARE_579
-  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.11-dev";
+  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.12-dev";
 #endif
   void yieldPresetIo() { delay(1); }
   avolyn::PosixPresetFiles presetFiles("/avolynfs/avolyn", yieldPresetIo);
@@ -87,12 +87,17 @@ namespace {
   bool displayFaultLatched = false;
   char displayedId[33] = {}, displayedDigest[65] = {};
   uint32_t lastDisplayAttempt = 0;
+  unsigned partialRefreshes = 0;
+  const char *lastRefreshMode = "none";
   void addDisplayStatus(JsonDocument &reply) {
     reply["displaySupported"] = true;
     reply["displayConnected"] = displayConnected;
     reply["displayRefreshing"] = displayRefreshing;
     reply["displayRefreshedFrameId"] = displayedId;
     reply["displayError"] = displayError;
+    reply["minRefreshIntervalMs"] = avolyn::Waveshare579::MIN_REFRESH_MS;
+    reply["displayLastRefreshMode"] = lastRefreshMode;
+    reply["displayPartialRefreshCount"] = partialRefreshes;
   }
   void addDisplayDiagnostics(JsonDocument &reply, bool detailed) {
     const auto trace = panel.diagnostics();
@@ -104,6 +109,7 @@ namespace {
     reply["displayBusyLogic"] = trace.count ? trace.events[trace.count - 1].busyLevel : -1;
     reply["displayRefreshBusyObserved"] = trace.sawRefreshBusy;
     reply["displayAttemptDurationMs"] = trace.durationMs;
+    reply["displayAttemptMode"] = trace.attempts ? (trace.partial ? "partial" : "full") : "none";
     reply["resetReason"] = static_cast<int>(esp_reset_reason());
     reply["uptimeMs"] = millis();
     if (!detailed) return;
@@ -119,6 +125,8 @@ namespace {
     }
   }
   void displayWorker(void *) {
+    // Keep the actual previous image only after a successful refresh.
+    std::unique_ptr<uint8_t[]> previous;
     for (;;) {
       std::unique_ptr<uint8_t[]> copy;
       char id[33] = {}, digest[65] = {};
@@ -149,7 +157,8 @@ namespace {
         }
       }
       if (copy) {
-        const char *error = panel.refresh(copy.get());
+        const bool partial = previous && partialRefreshes < avolyn::Waveshare579::MAX_PARTIAL_REFRESHES;
+        const char *error = panel.refresh(copy.get(), partial ? previous.get() : nullptr);
         xSemaphoreTake(pairingMutex, portMAX_DELAY);
         displayRefreshing = false;
         displayConnected = (error == nullptr);
@@ -157,6 +166,9 @@ namespace {
         displayFaultLatched = error != nullptr;
         if (!error) {
           displayShown = true;
+          lastRefreshMode = partial ? "partial" : "full";
+          partialRefreshes = partial ? partialRefreshes + 1 : 0;
+          previous = std::move(copy);
           memcpy(displayedId, id, sizeof(id));
           memcpy(displayedDigest, digest, sizeof(digest));
         }
