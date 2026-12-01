@@ -25,7 +25,7 @@
 namespace {
   constexpr char FIRMWARE_VERSION[] = "0.2.8-dev";
 #ifdef AVOLYN_WAVESHARE_579
-  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.10-dev";
+  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.15-dev";
 #endif
   void yieldPresetIo() { delay(1); }
   avolyn::PosixPresetFiles presetFiles("/avolynfs/avolyn", yieldPresetIo);
@@ -87,12 +87,19 @@ namespace {
   bool displayFaultLatched = false;
   char displayedId[33] = {}, displayedDigest[65] = {};
   uint32_t lastDisplayAttempt = 0;
+  unsigned partialRefreshes = 0;
+  const char *lastRefreshMode = "none";
   void addDisplayStatus(JsonDocument &reply) {
     reply["displaySupported"] = true;
+    if (reply["cmd"] == "FRAME_CAPS") reply["layoutClockSupported"] = true;
     reply["displayConnected"] = displayConnected;
     reply["displayRefreshing"] = displayRefreshing;
     reply["displayRefreshedFrameId"] = displayedId;
     reply["displayError"] = displayError;
+    reply["minRefreshIntervalMs"] = static_cast<uint32_t>(avolyn::Waveshare579::MIN_REFRESH_MS);
+    reply["displayLastRefreshMode"] = lastRefreshMode;
+    reply["displayPartialRefreshCount"] = partialRefreshes;
+    reply["displayPartialRefreshLimit"] = static_cast<unsigned>(avolyn::MAX_PARTIAL_REFRESHES);
   }
   void addDisplayDiagnostics(JsonDocument &reply, bool detailed) {
     const auto trace = panel.diagnostics();
@@ -104,6 +111,7 @@ namespace {
     reply["displayBusyLogic"] = trace.count ? trace.events[trace.count - 1].busyLevel : -1;
     reply["displayRefreshBusyObserved"] = trace.sawRefreshBusy;
     reply["displayAttemptDurationMs"] = trace.durationMs;
+    reply["displayAttemptMode"] = trace.attempts ? (trace.partial ? "partial" : "full") : "none";
     reply["resetReason"] = static_cast<int>(esp_reset_reason());
     reply["uptimeMs"] = millis();
     if (!detailed) return;
@@ -119,14 +127,20 @@ namespace {
     }
   }
   void displayWorker(void *) {
+    // Keep the actual previous image only after a successful refresh.
+    std::unique_ptr<uint8_t[]> previous;
+    uint32_t displayedMinute = 0;
     for (;;) {
       std::unique_ptr<uint8_t[]> copy;
       char id[33] = {}, digest[65] = {};
+      uint32_t minute = 0;
+      avolyn::LayoutClock clock;
       {
         PairingGuard guard(100);
         if (guard.locked) {
           const uint32_t now = millis();
-          const bool changed = !displayShown || strcmp(displayedId, frames.acceptedId()) ||
+          minute = frames.clockMinute(now);
+          const bool changed = minute != displayedMinute || !displayShown || strcmp(displayedId, frames.acceptedId()) ||
                                strcmp(displayedDigest, frames.acceptedDigest());
           if (changed && !displayFaultLatched &&
               (!displayAttempted || uint32_t(now - lastDisplayAttempt) >= avolyn::Waveshare579::MIN_REFRESH_MS)) {
@@ -140,6 +154,7 @@ namespace {
                 avolyn::Waveshare579::startupPattern(copy.get());
               memcpy(id, frames.acceptedId(), sizeof(id));
               memcpy(digest, frames.acceptedDigest(), sizeof(digest));
+              clock = frames.clock();
               displayRefreshing = true;
             } else {
               displayError = "display_out_of_memory";
@@ -149,7 +164,11 @@ namespace {
         }
       }
       if (copy) {
-        const char *error = panel.refresh(copy.get());
+        if (minute) avolyn::paintClock(copy.get(), avolyn::FRAME_STRIDE, clock, minute);
+        const auto plan = avolyn::planRefresh(previous.get(), copy.get(), avolyn::FRAME_BYTES, partialRefreshes);
+        const bool unchanged = plan == avolyn::RefreshPlan::Unchanged;
+        const bool partial = plan == avolyn::RefreshPlan::Partial;
+        const char *error = unchanged ? nullptr : panel.refresh(copy.get(), previous.get(), plan);
         xSemaphoreTake(pairingMutex, portMAX_DELAY);
         displayRefreshing = false;
         displayConnected = (error == nullptr);
@@ -157,6 +176,12 @@ namespace {
         displayFaultLatched = error != nullptr;
         if (!error) {
           displayShown = true;
+          displayedMinute = minute;
+          if (!unchanged) {
+            lastRefreshMode = partial ? "partial" : "full";
+            partialRefreshes = partial ? partialRefreshes + 1 : 0;
+            previous = std::move(copy);
+          }
           memcpy(displayedId, id, sizeof(id));
           memcpy(displayedDigest, digest, sizeof(digest));
         }

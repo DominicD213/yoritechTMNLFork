@@ -116,7 +116,8 @@ namespace avolyn {
         error = "unsupported_command";
       else if (transfer && std::strcmp(frameText(command["transferId"], 32), context))
         error = "invalid_transfer_scope";
-      else if (!std::strcmp(cmd, "FRAME_BEGIN") && (command["slot"].isNull() || command["expectedSlot"].isNull()))
+      else if (!std::strcmp(cmd, "FRAME_BEGIN") && command["liveSlot"].isNull() &&
+               (command["slot"].isNull() || command["expectedSlot"].isNull()))
         error = "invalid_expected_slot";
       if (!error)
         handleFrameUsb(command, frames, now, reply, 0, &store, true);

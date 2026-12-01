@@ -92,6 +92,39 @@ namespace avolyn {
     return selected ? activatePreset(store, frames, selected, store.slot(selected).sha256, false) : nullptr;
   }
 
+  inline bool parseLayoutClock(JsonVariantConst value, LayoutClock &clock) {
+    if (!value.is<JsonObjectConst>() || !value["unixTime"].is<uint32_t>() || !value["offset"].is<int>() ||
+        !value["x"].is<uint16_t>() || !value["y"].is<uint16_t>() || !value["scale"].is<uint8_t>() ||
+        !value["dateScale"].is<uint8_t>() || !value["format24"].is<bool>() || !value["dark"].is<bool>() ||
+        !value["changes"].is<JsonArrayConst>())
+      return false;
+    clock.unixTime = value["unixTime"];
+    int offset = value["offset"];
+    if (clock.unixTime < 1577836800u || offset < -840 || offset > 840) return false;
+    clock.offset = offset;
+    clock.x = value["x"];
+    clock.y = value["y"];
+    clock.scale = value["scale"];
+    clock.dateScale = value["dateScale"];
+    clock.format24 = value["format24"];
+    clock.dark = value["dark"];
+    if (!clock.scale || clock.scale > 8 || clock.dateScale > 3 || clock.x + clock.width() > FRAME_WIDTH ||
+        clock.y + clock.height() > FRAME_HEIGHT)
+      return false;
+    size_t n = 0;
+    uint32_t last = clock.unixTime;
+    for (JsonVariantConst c : value["changes"].as<JsonArrayConst>()) {
+      if (n >= 4 || !c.is<JsonArrayConst>() || c.size() != 2 || !c[0].is<uint32_t>() || !c[1].is<int>()) return false;
+      uint32_t at = c[0];
+      int next = c[1];
+      if (at <= last || next < -840 || next > 840) return false;
+      clock.changes[n].unixTime = at;
+      clock.changes[n++].offset = next;
+      last = at;
+    }
+    return true;
+  }
+
   inline bool handleFrameUsb(const JsonDocument &command, FrameReceiver &frames, uint32_t now, JsonDocument &reply,
                              size_t usbRxBufferBytes, PresetStore *presets = nullptr, bool lanTransport = false) {
     const char *name = command["cmd"] | "";
@@ -139,6 +172,27 @@ namespace avolyn {
           target.slot = command["slot"].as<unsigned>();
           std::memcpy(target.presetId, frameText(command["presetId"], 32), 33);
           std::memcpy(target.name, title.c_str(), title.size() + 1);
+        }
+      }
+      if (!error && !command["clock"].isNull() && !parseLayoutClock(command["clock"], target.clock))
+        error = "invalid_clock";
+      if (!error && !command["liveSlot"].isNull()) {
+        const auto live = command["liveSlot"];
+        if (target.slot || !command["expectedSlot"].isNull() || !live["slot"].is<unsigned>() || !presets ||
+            !presets->ready())
+          error = "invalid_live_slot";
+        else {
+          const unsigned n = live["slot"].as<unsigned>();
+          if (n < 1 || n > 3 || frames.activeSlot() != n || presets->selectedSlot() != n)
+            error = "preset_changed";
+          else {
+            const auto &actual = presets->slot(n);
+            if (!actual.occupied || !actual.valid || std::strcmp(actual.frameId, frameText(live["frameId"], 32)) ||
+                std::strcmp(actual.sha256, frameText(live["sha256"], 64)))
+              error = "preset_changed";
+            else
+              target.liveSlot = n;
+          }
         }
       }
       if (!error && !command["expectedSlot"].isNull()) {
@@ -223,10 +277,12 @@ namespace avolyn {
       reply["presetStorageReady"] = presets && presets->ready();
     }
     reply["activePresetSlot"] = frames.activeSlot();
+    reply["liveFrameSupported"] = true;
+    reply["liveFrameActive"] = frames.live();
     reply["selectedPresetSlot"] = presets ? presets->selectedSlot() : 0;
     if (!error && (std::strcmp(name, "FRAME_COMMIT") == 0 || std::strcmp(name, "PRESET_SELECT") == 0 ||
                    std::strcmp(name, "FRAME_STATUS") == 0)) {
-      reply["persistent"] = frames.activeSlot() > 0;
+      reply["persistent"] = frames.activeSlot() > 0 && !frames.live();
       if (frames.activeSlot() && presets) reply["storedFrameId"] = presets->slot(frames.activeSlot()).frameId;
     }
     reply["displaySupported"] = false;
