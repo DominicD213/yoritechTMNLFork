@@ -95,7 +95,7 @@ namespace {
     reply["displayRefreshing"] = displayRefreshing;
     reply["displayRefreshedFrameId"] = displayedId;
     reply["displayError"] = displayError;
-    reply["minRefreshIntervalMs"] = avolyn::Waveshare579::MIN_REFRESH_MS;
+    reply["minRefreshIntervalMs"] = static_cast<uint32_t>(avolyn::Waveshare579::MIN_REFRESH_MS);
     reply["displayLastRefreshMode"] = lastRefreshMode;
     reply["displayPartialRefreshCount"] = partialRefreshes;
   }
