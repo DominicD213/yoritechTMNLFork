@@ -34,3 +34,9 @@ FRAME_BEGIN may include a liveSlot object with slot, stored frameId and stored s
 
 ## Low-flash prototype (0.2.14-dev)
 This experimental policy keeps the existing electrical safeguards and startup full refresh, increases the automatic cleaning threshold from five to twenty changed partial frames, and skips byte-identical images even when their transfer IDs differ. Identical frames acknowledge the newest ID without energizing the panel or consuming the cleaning budget. Status exposes displayPartialRefreshLimit. Waveshare requires periodic full refresh and provides no guaranteed safe twenty-refresh count. This candidate is not a production lifetime validation; inspect ghosting, contrast and both controller halves throughout repeated cycles and discontinue the experiment if image quality degrades. Do not disable cleaning indefinitely. The pinned GxEPD2 driver still refreshes the whole panel with its partial waveform; no claim of regional refresh is made.
+
+## On-device layout clock (0.2.15-dev)
+
+Send a screen containing a Clock widget from desktop 0.7.1-dev.30 or newer. Keep the Slate powered to advance its clock when the computer sleeps or disconnects. USB and paired Wi-Fi use the same clock metadata. The device repaints the clock within the widget and keeps the other pixels from the last desktop frame. Calendar, weather and PC measurements update when the desktop reconnects. A full power loss clears the time reference. Send or resume live updates from the desktop to set it again. The current timezone offset and up to four upcoming offset transitions come from the computer.
+
+Clock ticks use the existing partial-refresh interval and periodic full cleaning. Boot still performs a white clear. Each later cleaning uses the complete target image and one full waveform. Inspect the panel after several cleaning cycles to verify ghosting and contrast on the actual hardware.
