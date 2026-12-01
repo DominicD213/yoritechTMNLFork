@@ -7,6 +7,8 @@
 #include <new>
 #include <utility>
 
+#include "avolyn_layout_clock.h"
+
 namespace avolyn {
   constexpr size_t FRAME_WIDTH = 792;
   constexpr size_t FRAME_HEIGHT = 272;
@@ -27,6 +29,7 @@ namespace avolyn {
     unsigned slot = 0; // Zero retains the original temporary RAM-upload contract.
     char presetId[33] = {};
     char name[65] = {};
+    LayoutClock clock;
     unsigned liveSlot = 0; // RAM-only overlay of the selected saved preset.
   };
   inline bool presetNameValid(const char *name) {
@@ -46,6 +49,7 @@ namespace avolyn {
     FrameReceiver &operator=(const FrameReceiver &) = delete;
 
     void expire(uint32_t now) {
+      advanceClock(now);
       if (staging_ && (uint32_t(now - touched_) >= FRAME_IDLE_MS || uint32_t(now - started_) >= FRAME_TOTAL_MS))
         discard();
     }
@@ -67,6 +71,7 @@ namespace avolyn {
       if (!next) return "out_of_memory";
       staging_ = std::move(next);
       target_ = target;
+      stagedClockAt_ = ticks_;
       std::memcpy(stagingId_, id, 33);
       std::memcpy(stagingDigest_, sha256, 65);
       received_ = 0;
@@ -112,6 +117,12 @@ namespace avolyn {
       active_ = std::move(staging_); // Complete verified frame replaces the previous active image atomically.
       activeSlot_ = target_.liveSlot ? target_.liveSlot : target_.slot;
       live_ = target_.liveSlot != 0;
+      clock_ = target_.clock;
+      clockAt_ = stagedClockAt_;
+      if (activeSlot_) {
+        slotClocks_[activeSlot_ - 1] = clock_;
+        slotClockTimes_[activeSlot_ - 1] = clockAt_;
+      }
       std::memcpy(acceptedId_, stagingId_, sizeof(acceptedId_));
       std::memcpy(acceptedDigest_, stagingDigest_, sizeof(acceptedDigest_));
       discard();
@@ -128,11 +139,17 @@ namespace avolyn {
     const char *acceptedId() const { return acceptedId_; }
     const char *acceptedDigest() const { return acceptedDigest_; }
     const uint8_t *activePixels() const { return active_.get(); }
+    uint32_t clockMinute(uint32_t now) {
+      advanceClock(now);
+      return clock_.minute(ticks_ - clockAt_);
+    }
+    const LayoutClock &clock() const { return clock_; }
     unsigned activeSlot() const { return activeSlot_; }
     bool live() const { return live_; }
     void clearActive() {
       active_.reset();
       activeSlot_ = 0;
+      clock_ = {};
       live_ = false;
       acceptedId_[0] = acceptedDigest_[0] = '\0';
     }
@@ -143,11 +160,20 @@ namespace avolyn {
       std::memcpy(acceptedId_, id, 33);
       std::memcpy(acceptedDigest_, sha, 65);
       activeSlot_ = slot;
+      clock_ = slotClocks_[slot - 1];
+      clockAt_ = slotClockTimes_[slot - 1];
       live_ = false;
       return nullptr;
     }
 
   private:
+    LayoutClock clock_, slotClocks_[3];
+    uint64_t clockAt_ = 0, stagedClockAt_ = 0, slotClockTimes_[3] = {}, ticks_ = 0;
+    uint32_t lastTick_ = 0;
+    void advanceClock(uint32_t now) {
+      ticks_ += uint32_t(now - lastTick_);
+      lastTick_ = now;
+    }
     void discard() {
       staging_.reset();
       stagingId_[0] = stagingDigest_[0] = '\0';

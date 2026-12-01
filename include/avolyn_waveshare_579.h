@@ -58,14 +58,15 @@ namespace avolyn {
       mark("gpio_initialized", false);
       return readbackReady && gpio_get_level(static_cast<gpio_num_t>(PWR)) == 0;
     }
-    const char *refresh(const uint8_t *pixels, const uint8_t *previous = nullptr) {
+    const char *refresh(const uint8_t *pixels, const uint8_t *previous, RefreshPlan plan) {
       if (!pixels) return "display_no_frame";
+      const bool partial = plan == RefreshPlan::Partial && previous;
       portENTER_CRITICAL(&traceLock);
       const uint32_t attempts = trace.attempts + 1;
       trace = Diagnostics{};
       trace.attempts = attempts;
       trace.startMs = millis();
-      trace.partial = previous != nullptr;
+      trace.partial = partial;
       portEXIT_CRITICAL(&traceLock);
       mark("refresh_start", false);
       digitalWrite(PWR, HIGH);
@@ -85,7 +86,7 @@ namespace avolyn {
       pinMode(BUSY, INPUT);
       mark("reset_idle", true);
 
-      if (previous) {
+      if (partial) {
         // Restore the last successfully displayed frame and the new image.
         mark("partial_previous_transfer", true);
         driver.writeImageToPrevious(previous, 0, 0, FRAME_WIDTH, FRAME_HEIGHT, false, false, false);
@@ -93,15 +94,18 @@ namespace avolyn {
         mark("frame_transfer_start", true);
         driver.writeImage(pixels, 0, 0, FRAME_WIDTH, FRAME_HEIGHT, false, false, false);
       } else {
-        // Preserve the known-working full refresh path for boot and cleaning.
-        BusyWatch clearWatch;
-        driver.setBusyCallback(observeBusy, &clearWatch);
-        mark("initial_clear_start", true);
-        driver.clearScreen(0xff);
-        driver.setBusyCallback(nullptr);
-        if (clearWatch.timedOut || digitalRead(BUSY) != LOW) return finish("display_initial_clear_timeout", true);
-        if (!clearWatch.seen) return finish("display_initial_clear_no_busy_transition", true);
-        mark("initial_clear_complete", true);
+        // The first update establishes a known panel state. For subsequent cleaning cycles
+        // both RAM planes receive the complete target image and the driver runs its full waveform once.
+        if (!previous) {
+          BusyWatch clearWatch;
+          driver.setBusyCallback(observeBusy, &clearWatch);
+          mark("initial_clear_start", true);
+          driver.clearScreen(0xff);
+          driver.setBusyCallback(nullptr);
+          if (clearWatch.timedOut || digitalRead(BUSY) != LOW) return finish("display_initial_clear_timeout", true);
+          if (!clearWatch.seen) return finish("display_initial_clear_no_busy_transition", true);
+          mark("initial_clear_complete", true);
+        }
         mark("frame_transfer_start", true);
         driver.writeImageForFullRefresh(pixels, 0, 0, FRAME_WIDTH, FRAME_HEIGHT, false, false, false);
       }
@@ -111,7 +115,7 @@ namespace avolyn {
       BusyWatch refreshWatch;
       driver.setBusyCallback(observeBusy, &refreshWatch);
       mark("refresh_command_sent", true);
-      driver.refresh(previous != nullptr);
+      driver.refresh(partial);
       driver.setBusyCallback(nullptr);
       if (refreshWatch.seen) {
         portENTER_CRITICAL(&traceLock);

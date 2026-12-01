@@ -121,6 +121,14 @@ int main(int argc,char **argv) {
   assert(avolyn::planRefresh(black,black,2,20)==RefreshPlan::Unchanged);
   assert(avolyn::planRefresh(black,white,2,19)==RefreshPlan::Partial);
   assert(avolyn::planRefresh(black,white,2,20)==RefreshPlan::Full);
+  // Same golden bitmap as the desktop renderer: unaligned tile, dark paper, local midnight.
+  avolyn::LayoutClock clock;clock.x=13;clock.y=15;clock.scale=3;clock.dateScale=2;clock.dark=true;
+  clock.unixTime=1796187660u;clock.offset=-300;
+  std::vector<uint8_t> clockFrame(avolyn::FRAME_BYTES,0xaa);
+  avolyn::paintClock(clockFrame.data(),avolyn::FRAME_STRIDE,clock,clock.minute(0));
+  assert(hash(clockFrame)=="ccf5d3dc4f100d3da9e527057795962f65d8e0cb172d83d237b96239be3d34b7");
+  clock.changes[0].unixTime=clock.unixTime+60;clock.changes[0].offset=-240;
+  assert(clock.minute(60000)==clock.minute(0)+61);
   assert(argc==2); const std::string root=argv[1], catalog=root+"/catalog-v1.bin", pending=root+"/catalog-v1.pending";
   Volume existing; existing.existing=true; assert(avolyn::mountPresetVolume(existing)); assert(!existing.formatCalls && !existing.erasedCalls);
   Volume blank; blank.blank=true; assert(avolyn::mountPresetVolume(blank)); assert(blank.formatCalls==1);
@@ -168,6 +176,10 @@ int main(int argc,char **argv) {
   live["liveSlot"]["frameId"]=hexId(999); live["liveSlot"]["sha256"]=hash(images[0]);
   assert(send(rebooted,boot,live)["error"]=="preset_changed");
   live["liveSlot"]["frameId"]=std::string(boot.slot(1).frameId);
+  auto metadata=live["clock"].to<JsonObject>();metadata["x"]=13;metadata["y"]=15;
+  metadata["scale"]=3;metadata["dateScale"]=2;metadata["format24"]=false;metadata["dark"]=true;
+  metadata["unixTime"]=1796187660u;metadata["offset"]=-300;metadata["changes"].to<JsonArray>();
+  metadata["x"]=790;assert(send(rebooted,boot,live)["error"]=="invalid_clock");metadata["x"]=13;
   assert(send(rebooted,boot,live)["ok"]==true);
   assert(select(rebooted,boot,2,hash(images[1]))["error"]=="busy");
   for(size_t offset=0;offset<liveImage.size();offset+=512){
@@ -181,6 +193,9 @@ int main(int argc,char **argv) {
   const auto liveDone=command(rebooted,boot,"FRAME_COMMIT",liveId);
   assert(liveDone["ok"]==true && liveDone["persistent"]==false && liveDone["liveFrameActive"]==true);
   assert(rebooted.activeSlot()==1 && boot.selectedSlot()==1 && io.publications==afterSelect);
+  assert(rebooted.clock().scale==3);
+  const uint32_t beforeRoll=rebooted.clockMinute(UINT32_MAX-20000);
+  assert(rebooted.clockMinute(39999)==beforeRoll+1);
   assert(fileBytes(catalog)==savedBytes && !std::memcmp(rebooted.activePixels(),liveImage.data(),liveImage.size()));
   avolyn::FrameReceiver liveReboot(avolyn::frameSha256,save,&boot);
   assert(!avolyn::restoreSavedPreset(boot,liveReboot) && !liveReboot.live());
