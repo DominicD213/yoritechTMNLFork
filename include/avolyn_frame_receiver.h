@@ -27,6 +27,7 @@ namespace avolyn {
     unsigned slot = 0; // Zero retains the original temporary RAM-upload contract.
     char presetId[33] = {};
     char name[65] = {};
+    unsigned liveSlot = 0; // RAM-only overlay of the selected saved preset.
   };
   inline bool presetNameValid(const char *name) {
     if (!name || !*name || std::strlen(name) > 64) return false;
@@ -53,10 +54,12 @@ namespace avolyn {
       if (!frameHex(id, 32) || !frameHex(sha256, 64)) return "invalid_manifest";
       if (target.slot && (target.slot > 3 || !frameHex(target.presetId, 32) || !presetNameValid(target.name)))
         return "invalid_preset";
+      if (target.liveSlot && (target.slot || target.liveSlot != activeSlot_)) return "preset_changed";
       if (std::strcmp(id, acceptedId_) == 0) return "already_committed";
       if (staging_) {
         if (std::strcmp(id, stagingId_) || std::strcmp(sha256, stagingDigest_) || target.slot != target_.slot ||
-            std::strcmp(target.presetId, target_.presetId) || std::strcmp(target.name, target_.name))
+            target.liveSlot != target_.liveSlot || std::strcmp(target.presetId, target_.presetId) ||
+            std::strcmp(target.name, target_.name))
           return "busy";
         return nullptr; // A retry does not restart either deadline.
       }
@@ -107,7 +110,8 @@ namespace avolyn {
         if (error) return error; // Keep previous RAM/flash images until a durable save succeeds.
       }
       active_ = std::move(staging_); // Complete verified frame replaces the previous active image atomically.
-      activeSlot_ = target_.slot;
+      activeSlot_ = target_.liveSlot ? target_.liveSlot : target_.slot;
+      live_ = target_.liveSlot != 0;
       std::memcpy(acceptedId_, stagingId_, sizeof(acceptedId_));
       std::memcpy(acceptedDigest_, stagingDigest_, sizeof(acceptedDigest_));
       discard();
@@ -125,9 +129,11 @@ namespace avolyn {
     const char *acceptedDigest() const { return acceptedDigest_; }
     const uint8_t *activePixels() const { return active_.get(); }
     unsigned activeSlot() const { return activeSlot_; }
+    bool live() const { return live_; }
     void clearActive() {
       active_.reset();
       activeSlot_ = 0;
+      live_ = false;
       acceptedId_[0] = acceptedDigest_[0] = '\0';
     }
     bool busy() const { return static_cast<bool>(staging_); }
@@ -137,6 +143,7 @@ namespace avolyn {
       std::memcpy(acceptedId_, id, 33);
       std::memcpy(acceptedDigest_, sha, 65);
       activeSlot_ = slot;
+      live_ = false;
       return nullptr;
     }
 
@@ -152,6 +159,7 @@ namespace avolyn {
     void *context_;
     PresetTarget target_;
     unsigned activeSlot_ = 0;
+    bool live_ = false;
     std::unique_ptr<uint8_t[]> staging_, active_;
     char stagingId_[33] = {}, stagingDigest_[65] = {};
     char acceptedId_[33] = {}, acceptedDigest_[65] = {};

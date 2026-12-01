@@ -149,6 +149,35 @@ int main(int argc,char **argv) {
   const auto unchanged=stage(rebooted,boot,1,images[0],"Preset 1");
   assert(command(rebooted,boot,"FRAME_COMMIT",unchanged)["persistent"]==true);
   assert(io.publications==afterSelect); // Content/name/identity deduplication avoids flash writes.
+  // A live frame must not publish the catalog, and reboot restores its original pixels.
+  std::vector<uint8_t> liveImage(avolyn::FRAME_BYTES, 201);
+  const auto savedBytes=fileBytes(catalog);
+  const std::string liveId=hexId(900);
+  JsonDocument live; live["cmd"]="FRAME_BEGIN"; live["transferId"]=liveId;
+  live["profile"]=avolyn::FRAME_PROFILE; live["pixelFormat"]=avolyn::FRAME_FORMAT;
+  live["width"]=792; live["height"]=272; live["stride"]=99; live["bytes"]=avolyn::FRAME_BYTES;
+  live["sha256"]=hash(liveImage); live["liveSlot"]["slot"]=1;
+  live["liveSlot"]["frameId"]=hexId(999); live["liveSlot"]["sha256"]=hash(images[0]);
+  assert(send(rebooted,boot,live)["error"]=="preset_changed");
+  live["liveSlot"]["frameId"]=std::string(boot.slot(1).frameId);
+  assert(send(rebooted,boot,live)["ok"]==true);
+  assert(select(rebooted,boot,2,hash(images[1]))["error"]=="busy");
+  for(size_t offset=0;offset<liveImage.size();offset+=512){
+    const size_t count=std::min(size_t(512),liveImage.size()-offset);
+    unsigned char encoded[685]; size_t length=0;
+    assert(mbedtls_base64_encode(encoded,sizeof(encoded),&length,liveImage.data()+offset,count)==0);
+    JsonDocument chunk;chunk["cmd"]="FRAME_CHUNK";chunk["transferId"]=liveId;chunk["offset"]=offset;
+    chunk["data"]=std::string(reinterpret_cast<char*>(encoded),length);
+    assert(send(rebooted,boot,chunk)["ok"]==true);
+  }
+  const auto liveDone=command(rebooted,boot,"FRAME_COMMIT",liveId);
+  assert(liveDone["ok"]==true && liveDone["persistent"]==false && liveDone["liveFrameActive"]==true);
+  assert(rebooted.activeSlot()==1 && boot.selectedSlot()==1 && io.publications==afterSelect);
+  assert(fileBytes(catalog)==savedBytes && !std::memcmp(rebooted.activePixels(),liveImage.data(),liveImage.size()));
+  avolyn::FrameReceiver liveReboot(avolyn::frameSha256,save,&boot);
+  assert(!avolyn::restoreSavedPreset(boot,liveReboot) && !liveReboot.live());
+  assert(!std::memcmp(liveReboot.activePixels(),images[0].data(),images[0].size()));
+  assert(select(rebooted,boot,1,hash(images[0]))["ok"]==true && !rebooted.live());
   std::vector<uint8_t> replacement(avolyn::FRAME_BYTES,177);
   // Short write, failed sync, verification error and failed rename preserve every old slot and active RAM.
   for (const std::string fault : {"start","write","sync","verify","rename","read"}) {
