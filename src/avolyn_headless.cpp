@@ -12,6 +12,7 @@
 #include <esp_partition.h>
 #include <esp_system.h>
 
+#include "avolyn_boot_history.h"
 #include "avolyn_frame_usb.h"
 #include "avolyn_pairing_crypto.h"
 #include "avolyn_preset_files.h"
@@ -23,9 +24,9 @@
 #endif
 
 namespace {
-  constexpr char FIRMWARE_VERSION[] = "0.2.8-dev";
+  constexpr char FIRMWARE_VERSION[] = "0.2.9-dev";
 #ifdef AVOLYN_WAVESHARE_579
-  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.16-dev";
+  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.17-dev";
 #endif
   void yieldPresetIo() { delay(1); }
   avolyn::PosixPresetFiles presetFiles("/avolynfs/avolyn", yieldPresetIo);
@@ -61,6 +62,36 @@ namespace {
   constexpr size_t SERIAL_LINE_MAX = avolyn::USB_SERIAL_LINE_MAX;
   size_t usbRxBufferBytes = 0;
 
+  avolyn::BootHistory bootHistory;
+  std::atomic<uint32_t> disconnectCount{0}, lastDropMs{0};
+  std::atomic<bool> hadIp{false};
+  std::atomic<uint16_t> lastLinkLossReason{0};
+  std::atomic<uint32_t> lastLinkLossMs{0};
+
+  void recordBoot() {
+    Preferences store;
+    if (!store.begin("avolyn_diag", false)) return;
+    bootHistory.append(store, static_cast<uint8_t>(esp_reset_reason()));
+    store.end();
+  }
+
+  void addHealth(JsonDocument &reply) {
+    reply["resetReason"] = static_cast<int>(esp_reset_reason());
+    reply["uptimeMs"] = millis();
+    reply["bootLogSaved"] = bootHistory.used != 0;
+    if (bootHistory.used) {
+      reply["bootCount"] = bootHistory.number;
+      JsonArray history = reply["bootReasons"].to<JsonArray>();
+      for (unsigned i = 0; i < bootHistory.used; ++i) history.add(bootHistory.reasons[i]);
+    }
+    reply["wifiDisconnectCount"] = disconnectCount.load();
+    reply["lastWifiDropMs"] = lastDropMs.load();
+    reply["lastLinkLossReason"] = lastLinkLossReason.load();
+    reply["lastLinkLossMs"] = lastLinkLossMs.load();
+    reply["freeHeapBytes"] = ESP.getFreeHeap();
+    reply["minFreeHeapBytes"] = ESP.getMinFreeHeap();
+  }
+
   Preferences wifiPrefs;
   httpd_handle_t lanServer = nullptr;
   Preferences pairingPrefs;
@@ -87,7 +118,6 @@ namespace {
   unsigned retryCount = 0;
   uint32_t displayFailures = 0, lastSuccessMs = 0, shownMinute = 0;
   const char *lastPanelFailure = "";
-  std::atomic<uint32_t> disconnectCount{0}, lastDropMs{0};
   // Only retry transient panel protocol failures after confirmed power-down.
   bool retryable(const char *error) {
     if (!error || strncmp(error, "display_", 8)) return false;
@@ -122,8 +152,6 @@ namespace {
     reply["displayRefreshBusyObserved"] = trace.sawRefreshBusy;
     reply["displayAttemptDurationMs"] = trace.durationMs;
     reply["displayAttemptMode"] = trace.attempts ? (trace.partial ? "partial" : "full") : "none";
-    reply["resetReason"] = static_cast<int>(esp_reset_reason());
-    reply["uptimeMs"] = millis();
     if (!detailed) return;
     reply["displayRetryCount"] = retryCount;
     reply["displayFailures"] = displayFailures;
@@ -131,9 +159,6 @@ namespace {
     reply["lastSuccessfulRefreshMs"] = lastSuccessMs;
     reply["displayedMinute"] = shownMinute;
     reply["clockMinute"] = frames.clockMinute(millis());
-    reply["wifiDisconnectCount"] = disconnectCount.load();
-    reply["lastWifiDropMs"] = lastDropMs.load();
-    reply["freeHeapBytes"] = ESP.getFreeHeap();
     JsonArray events = reply["displayTrace"].to<JsonArray>();
     for (size_t i = 0; i < trace.count; ++i) {
       const auto &event = trace.events[i];
@@ -292,8 +317,7 @@ namespace {
       !wifiStorageError && savedWifiConfigured && (WiFi.status() != WL_CONNECTED || WiFi.SSID() == savedSsid);
     result["storageError"] = wifiStorageError;
     result["lastDisconnectReason"] = lastDisconnectReason.load();
-    result["resetReason"] = static_cast<int>(esp_reset_reason());
-    result["uptimeMs"] = millis();
+    addHealth(result);
     result["connectionElapsedMs"] = wifiConnecting ? uint32_t(millis() - connectionStart) : 0;
     result["lastJoinDurationMs"] = hasJoinDuration ? lastJoinDurationMs : 0;
     result["hasJoinDuration"] = hasJoinDuration;
@@ -330,6 +354,7 @@ namespace {
     result["firmwareVersion"] = FIRMWARE_VERSION;
     result["displayConnected"] = false;
 #endif
+    addHealth(result);
     result["usbRxBufferBytes"] = usbRxBufferBytes;
     result["usbReceiveReady"] = avolyn::usbFrameReceiveReady(usbRxBufferBytes);
     result["presetStorageReady"] = presetStore.ready();
@@ -470,8 +495,7 @@ namespace {
       status["credentialsSaved"] = !wifiStorageError && savedWifiConfigured;
       status["storageError"] = wifiStorageError;
       status["wifiDisconnectReason"] = lastDisconnectReason.load();
-      status["resetReason"] = static_cast<int>(esp_reset_reason());
-      status["uptimeMs"] = millis();
+      addHealth(status);
       status["paired"] = true;
       String plainStatus;
       serializeJson(status, plainStatus);
@@ -872,6 +896,7 @@ namespace {
 } // namespace
 
 void setup() {
+  recordBoot();
   usbRxBufferBytes = avolyn::beginUsbSerial(Serial);
 #ifdef AVOLYN_WAVESHARE_579
   if (!panel.begin()) {
@@ -891,11 +916,21 @@ void setup() {
     // Event callbacks run on another task. Keep them bounded; the main loop
     // owns NVS, HTTP teardown/startup and backoff, including without USB.
     if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+      const uint32_t at = millis();
+      const auto reason = info.wifi_sta_disconnected.reason;
+      // A retry can issue its own disconnect. Preserve the first event that
+      // followed an actual IP lease separately from the last driver event.
+      if (hadIp.exchange(false)) {
+        lastLinkLossReason.store(reason);
+        lastLinkLossMs.store(at);
+      }
+      lastDropMs.store(at);
+      lastDisconnectReason.store(reason);
       ++disconnectCount;
-      lastDropMs.store(millis());
-      lastDisconnectReason.store(info.wifi_sta_disconnected.reason);
       wifiAssociated.store(false);
       wifiEvents.fetch_or(1);
+    } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
+      hadIp.store(true);
     } else if (event == ARDUINO_EVENT_WIFI_STA_CONNECTED) {
       associatedAt.store(millis());
       wifiAssociated.store(true);
