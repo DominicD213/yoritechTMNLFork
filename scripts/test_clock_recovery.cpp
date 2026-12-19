@@ -33,7 +33,9 @@ int main() {
   assert(!readClock(prefs,1,r,saved));
   r.sha256[0] = 'b';
   assert(readClock(prefs,1,r,saved) && saved.x == 35 && saved.dark && !saved.unixTime);
-  FrameReceiver frames(nullptr);
+  FrameReceiver frames([](const uint8_t *, size_t, char *digest) {
+    std::memset(digest, 'b', 64); digest[64] = 0; return true;
+  });
   auto select = [&](unsigned n) {
     assert(!frames.installActive(std::unique_ptr<uint8_t[]>(new uint8_t[FRAME_BYTES]()), r.frameId,r.sha256,n));
   };
@@ -47,6 +49,23 @@ int main() {
   assert(!frames.clockMinute(60200));
   select(1);
   assert(frames.clockMinute(120200) == 30000002 - 240);
+  // If SNTP arrives after the desktop sends a live overlay, preserve that overlay.
+  PresetTarget live;
+  live.liveSlot = 1;
+  live.clock = c;
+  live.clock.x = 72;
+  const char *id = "cccccccccccccccccccccccccccccccc";
+  assert(!frames.begin(id, r.sha256, 120300, live));
+  uint8_t chunk[FRAME_CHUNK_BYTES] = {};
+  for (size_t n = 0; n < FRAME_BYTES; n += sizeof(chunk)) {
+    size_t left = FRAME_BYTES - n;
+    assert(!frames.chunk(id, n, chunk, left < sizeof(chunk) ? left : sizeof(chunk), 120400));
+  }
+  assert(!frames.commit(id, 120500));
+  frames.recoverSlotClock(1, saved, 1800000180, 120600);
+  assert(frames.clock().x == 72);
+  select(1);
+  assert(frames.clock().x == 35);
   prefs.bytes.resize(4);
   assert(!readClock(prefs,1,r,saved));
   assert(saveClock(prefs,1,r,c));
