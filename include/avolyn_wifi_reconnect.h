@@ -19,6 +19,14 @@ namespace avolyn {
              : elapsed >= WIFI_JOIN_TIMEOUT_MS;
   }
 
+  inline bool wifiAttemptFailed(uint32_t now, uint32_t started, bool associated, uint32_t associatedAt,
+                                bool rejected) {
+    const uint32_t elapsed = now - started;
+    // An earlier scan failure must not cut short DHCP after association.
+    return wifiAttemptExpired(elapsed, associated, now - associatedAt) ||
+           (!associated && rejected && elapsed >= 2000u);
+  }
+
   inline uint32_t wifiRetryDelayMs(uint8_t consecutiveFailures) {
     uint32_t delay = WIFI_RETRY_INITIAL_MS;
     for (uint8_t i = 1; i < consecutiveFailures && delay < WIFI_RETRY_MAX_MS; ++i) {

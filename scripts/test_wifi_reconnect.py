@@ -86,6 +86,14 @@ int main() {
   assert(!avolyn::wifiAttemptExpired(31000, true, 2000));
   assert(avolyn::wifiAttemptExpired(31000, true, 15000));
   assert(avolyn::wifiAttemptExpired(45000, true, 1000));
+  using avolyn::wifiAttemptFailed;
+  assert(!wifiAttemptFailed(1999, 0, false, 0, true));
+  assert(wifiAttemptFailed(2000, 0, false, 0, true));
+  assert(!wifiAttemptFailed(30001, 0, true, 30001, true));
+  assert(!wifiAttemptFailed(31000, 0, true, 30001, true));
+  assert(wifiAttemptFailed(45000, 0, true, 30001, false));
+  assert(!wifiAttemptFailed(0, UINT32_MAX - 3000, true, UINT32_MAX, true));
+  assert(wifiAttemptFailed(14999, UINT32_MAX - 3000, true, UINT32_MAX, false));
   std::cout << "Boot history, storage failure, Wi-Fi backoff and rollover tests passed.\n";
 }
 '''

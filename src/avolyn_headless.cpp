@@ -867,18 +867,23 @@ namespace {
 
     if (wifiConnecting) {
       const bool rejected = (status == WL_CONNECT_FAILED || status == WL_NO_SSID_AVAIL);
-      const bool withinTimeout = !avolyn::wifiAttemptExpired(uint32_t(now - connectionStart), wifiAssociated.load(),
-                                                             uint32_t(now - associatedAt.load()));
-      const bool failedEarly = rejected && uint32_t(now - connectionStart) >= 2000;
-      if (withinTimeout && !failedEarly) return;
+      // The event task can associate after loop() sampled now. Read the
+      // published timestamp first so a new association cannot underflow its age.
+      const bool associated = wifiAssociated.load();
+      const uint32_t joinedAt = associatedAt.load();
+      const uint32_t checkedAt = millis();
+      if (!avolyn::wifiAttemptFailed(checkedAt, connectionStart, associated, joinedAt, rejected)) return;
+      // Re-evaluate on the next poll if the link changed during this check.
+      if (WiFi.status() == WL_CONNECTED || associated != wifiAssociated.load() ||
+          joinedAt != associatedAt.load()) return;
       const bool userRequest = saveAfterConnection;
-      lastFailedAttemptMs = uint32_t(now - connectionStart);
+      lastFailedAttemptMs = uint32_t(checkedAt - connectionStart);
       lastFailedWiFiStatus = static_cast<int>(status);
       wifiConnecting = false;
       saveAfterConnection = false;
       pendingSsid = "";
       pendingPassword = "";
-      lastWifiFailureAt = now;
+      lastWifiFailureAt = checkedAt;
       if (wifiFailures < 255) ++wifiFailures;
       WiFi.disconnect(false, false);
       if (userRequest) sendError("Wi-Fi connection failed. Check 2.4 GHz network/password.");
