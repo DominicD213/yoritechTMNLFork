@@ -21,19 +21,36 @@
 #include "avolyn_wifi_reconnect.h"
 #ifdef AVOLYN_WAVESHARE_579
 #include "avolyn_waveshare_579.h"
+#include "avolyn_clock_recovery.h"
+#include <time.h>
 #endif
 
 namespace {
   constexpr char FIRMWARE_VERSION[] = "0.2.9-dev";
 #ifdef AVOLYN_WAVESHARE_579
-  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.17-dev";
+  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.18-dev";
 #endif
   void yieldPresetIo() { delay(1); }
   avolyn::PosixPresetFiles presetFiles("/avolynfs/avolyn", yieldPresetIo);
   avolyn::PresetStore presetStore(presetFiles, avolyn::frameSha256);
+#ifdef AVOLYN_WAVESHARE_579
+  Preferences clockPrefs;
+  bool clockStorage = false, clockWriteFailed = false;
+  avolyn::LayoutClock pendingClocks[3];
+  bool restoredClock = false;
+#endif
   const char *savePreset(void *context, const avolyn::PresetTarget &target, const char *id, const char *sha,
                          const uint8_t *pixels) {
-    return static_cast<avolyn::PresetStore *>(context)->save(target, id, sha, pixels);
+    auto &store = *static_cast<avolyn::PresetStore *>(context);
+    const char *error = store.save(target, id, sha, pixels);
+#ifdef AVOLYN_WAVESHARE_579
+    if (!error) {
+      pendingClocks[target.slot - 1] = {};
+      clockWriteFailed = !clockStorage ||
+        !avolyn::saveClock(clockPrefs, target.slot, store.slot(target.slot), target.clock);
+    }
+#endif
+    return error;
   }
   avolyn::FrameReceiver frames(avolyn::frameSha256, savePreset, &presetStore);
   const char *presetBootError = "";
@@ -158,6 +175,8 @@ namespace {
     reply["lastPanelFailure"] = lastPanelFailure;
     reply["lastSuccessfulRefreshMs"] = lastSuccessMs;
     reply["displayedMinute"] = shownMinute;
+    reply["clockStorageOk"] = clockStorage && !clockWriteFailed;
+    reply["clockRecoveredThisBoot"] = restoredClock;
     reply["clockMinute"] = frames.clockMinute(millis());
     JsonArray events = reply["displayTrace"].to<JsonArray>();
     for (size_t i = 0; i < trace.count; ++i) {
@@ -911,6 +930,12 @@ void setup() {
 #endif
   PresetVolume volume;
   if (avolyn::mountPresetVolume(volume) && presetFiles.prepare() && presetStore.initialize()) {
+#ifdef AVOLYN_WAVESHARE_579
+    clockStorage = clockPrefs.begin("slate_clock", false);
+    if (clockStorage)
+      for (unsigned n = 1; n <= 3; ++n)
+        avolyn::readClock(clockPrefs, n, presetStore.slot(n), pendingClocks[n - 1]);
+#endif
     const char *error = avolyn::restoreSavedPreset(presetStore, frames);
     if (error) presetBootError = error;
   } else
@@ -992,6 +1017,36 @@ void loop() {
   if (uint32_t(now - lastWifiPoll) >= WIFI_POLL_MS) {
     lastWifiPoll = now;
     updateWifi(now);
+#ifdef AVOLYN_WAVESHARE_579
+    // Start SNTP only when a saved clock needs recovery. Never wait on DNS or
+    // a time server under the frame lock. A new lease restarts a stalled sync.
+    static bool requested = false;
+    if (!hadIp.load()) requested = false;
+    else {
+      bool needTime = false;
+      const time_t utc = time(nullptr);
+      {
+        PairingGuard guard(0);
+        if (guard.locked) {
+          for (unsigned i = 0; i < 3; ++i) {
+            auto &clock = pendingClocks[i];
+            if (!clock.scale) continue;
+            if (utc < 1577836800 || uint64_t(utc) > UINT32_MAX) {
+              needTime = true;
+              continue;
+            }
+            frames.recoverSlotClock(i + 1, clock, uint32_t(utc), millis());
+            clock = {};
+            restoredClock = true;
+          }
+        }
+      }
+      if (needTime && !requested) {
+        configTime(0, 0, "time.cloudflare.com", "pool.ntp.org");
+        requested = true;
+      }
+    }
+#endif
   }
   delay(10); // Yield to the ESP32 Wi-Fi/HTTP tasks; avoid CPU-intensive busy-polling.
 }
