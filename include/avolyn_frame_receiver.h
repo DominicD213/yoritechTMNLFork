@@ -140,6 +140,18 @@ namespace avolyn {
     const char *acceptedId() const { return acceptedId_; }
     const char *acceptedDigest() const { return acceptedDigest_; }
     const uint8_t *activePixels() const { return active_.get(); }
+    // Called under the same lock as frame commits. A newer desktop upload wins.
+    void recoverSlotClock(unsigned slot, LayoutClock c, uint32_t utc, uint32_t now) {
+      if (slot < 1 || slot > 3 || !c.scale || utc < 1577836800u) return;
+      advanceClock(now);
+      c.unixTime = utc;
+      slotClocks_[slot - 1] = c;
+      slotClockTimes_[slot - 1] = ticks_;
+      if (activeSlot_ == slot && !live_) {
+        clock_ = c;
+        clockAt_ = ticks_;
+      }
+    }
     uint32_t clockMinute(uint32_t now) {
       advanceClock(now);
       return clock_.minute(ticks_ - clockAt_);
