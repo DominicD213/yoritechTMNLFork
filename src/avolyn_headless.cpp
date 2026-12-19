@@ -25,7 +25,7 @@
 namespace {
   constexpr char FIRMWARE_VERSION[] = "0.2.8-dev";
 #ifdef AVOLYN_WAVESHARE_579
-  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.15-dev";
+  constexpr char DISPLAY_FIRMWARE_VERSION[] = "0.2.16-dev";
 #endif
   void yieldPresetIo() { delay(1); }
   avolyn::PosixPresetFiles presetFiles("/avolynfs/avolyn", yieldPresetIo);
@@ -84,6 +84,16 @@ namespace {
   // Frame snapshots and status share the existing mutex; SPI runs outside it.
   bool displayConnected = false, displayRefreshing = false, displayAttempted = false, displayShown = false;
   const char *displayError = "display_not_tested";
+  unsigned retryCount = 0;
+  uint32_t displayFailures = 0, lastSuccessMs = 0, shownMinute = 0;
+  const char *lastPanelFailure = "";
+  std::atomic<uint32_t> disconnectCount{0}, lastDropMs{0};
+  // Only retry transient panel protocol failures after confirmed power-down.
+  bool retryable(const char *error) {
+    if (!error || strncmp(error, "display_", 8)) return false;
+    return strstr(error, "_timeout") || strstr(error, "_transfer_busy") ||
+           strstr(error, "_no_busy_transition");
+  }
   bool displayFaultLatched = false;
   char displayedId[33] = {}, displayedDigest[65] = {};
   uint32_t lastDisplayAttempt = 0;
@@ -115,6 +125,15 @@ namespace {
     reply["resetReason"] = static_cast<int>(esp_reset_reason());
     reply["uptimeMs"] = millis();
     if (!detailed) return;
+    reply["displayRetryCount"] = retryCount;
+    reply["displayFailures"] = displayFailures;
+    reply["lastPanelFailure"] = lastPanelFailure;
+    reply["lastSuccessfulRefreshMs"] = lastSuccessMs;
+    reply["displayedMinute"] = shownMinute;
+    reply["clockMinute"] = frames.clockMinute(millis());
+    reply["wifiDisconnectCount"] = disconnectCount.load();
+    reply["lastWifiDropMs"] = lastDropMs.load();
+    reply["freeHeapBytes"] = ESP.getFreeHeap();
     JsonArray events = reply["displayTrace"].to<JsonArray>();
     for (size_t i = 0; i < trace.count; ++i) {
       const auto &event = trace.events[i];
@@ -140,9 +159,10 @@ namespace {
         if (guard.locked) {
           const uint32_t now = millis();
           minute = frames.clockMinute(now);
-          const bool changed = minute != displayedMinute || !displayShown || strcmp(displayedId, frames.acceptedId()) ||
+          const bool changed = retryCount || minute != displayedMinute || !displayShown || strcmp(displayedId, frames.acceptedId()) ||
                                strcmp(displayedDigest, frames.acceptedDigest());
-          if (changed && !displayFaultLatched &&
+          const uint32_t backoff = retryCount == 1 ? 30000u : retryCount ? 120000u : 0u;
+          if (changed && !displayFaultLatched && uint32_t(now - lastDisplayAttempt) >= backoff &&
               (!displayAttempted || uint32_t(now - lastDisplayAttempt) >= avolyn::Waveshare579::MIN_REFRESH_MS)) {
             displayAttempted = true;
             lastDisplayAttempt = now;
@@ -158,6 +178,8 @@ namespace {
               displayRefreshing = true;
             } else {
               displayError = "display_out_of_memory";
+              lastPanelFailure = displayError;
+              ++displayFailures;
               displayFaultLatched = true;
             }
           }
@@ -169,12 +191,27 @@ namespace {
         const bool unchanged = plan == avolyn::RefreshPlan::Unchanged;
         const bool partial = plan == avolyn::RefreshPlan::Partial;
         const char *error = unchanged ? nullptr : panel.refresh(copy.get(), previous.get(), plan);
+        bool canRetry = false;
+        if (retryable(error) && retryCount < 2) {
+          const auto trace = panel.diagnostics();
+          canRetry = trace.count && !trace.powerRequested &&
+                     !strcmp(trace.events[trace.count - 1].stage, "power_disable_requested") &&
+                     trace.events[trace.count - 1].powerLevel == 0;
+        }
         xSemaphoreTake(pairingMutex, portMAX_DELAY);
         displayRefreshing = false;
         displayConnected = (error == nullptr);
         displayError = error ? error : "";
-        displayFaultLatched = error != nullptr;
-        if (!error) {
+        displayFaultLatched = error && !canRetry;
+        if (error) {
+          ++displayFailures;
+          lastPanelFailure = error;
+          previous.reset(); // Unknown panel contents require a full redraw.
+          if (canRetry) ++retryCount;
+        } else {
+          retryCount = 0;
+          shownMinute = minute;
+          if (!unchanged) lastSuccessMs = millis();
           displayShown = true;
           displayedMinute = minute;
           if (!unchanged) {
@@ -854,6 +891,8 @@ void setup() {
     // Event callbacks run on another task. Keep them bounded; the main loop
     // owns NVS, HTTP teardown/startup and backoff, including without USB.
     if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+      ++disconnectCount;
+      lastDropMs.store(millis());
       lastDisconnectReason.store(info.wifi_sta_disconnected.reason);
       wifiAssociated.store(false);
       wifiEvents.fetch_or(1);
